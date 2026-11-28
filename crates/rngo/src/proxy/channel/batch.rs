@@ -56,7 +56,10 @@ type FileKey = Option<(String, Vec<String>)>;
 struct OpenBatch {
     number: u64,
     files: Vec<BatchFile>,
+    /// The latest file for each key.
     index: HashMap<FileKey, usize>,
+    /// The latest file for each effect.
+    latest: HashMap<String, usize>,
     inputs: usize,
 }
 
@@ -110,11 +113,19 @@ impl Batch {
                 number: self.next_number,
                 files: vec![],
                 index: HashMap::new(),
+                latest: HashMap::new(),
                 inputs: 0,
             });
         }
         let number = self.open.as_ref().expect("a batch is open").number;
-        if let Some(&index) = self.open.as_ref().and_then(|open| open.index.get(&key)) {
+        let open = self.open.as_ref().expect("a batch is open");
+        let reusable = open.index.get(&key).copied().filter(|&index| match &key {
+            Some((effect, _)) if self.keeps_order(effect) => {
+                open.latest.get(effect) == Some(&index)
+            }
+            _ => true,
+        });
+        if let Some(index) = reusable {
             return Ok(index);
         }
 
@@ -144,8 +155,20 @@ impl Batch {
             inputs: 0,
         });
         let index = open.files.len() - 1;
+        if let Some((effect, _)) = &key {
+            open.latest.insert(effect.clone(), index);
+        }
         open.index.insert(key, index);
         Ok(index)
+    }
+
+    /// Whether `effect` references itself, so its inputs must load in order across its files:
+    /// a change of column list starts a new file rather than going back to an earlier one.
+    fn keeps_order(&self, effect: &str) -> bool {
+        self.split
+            .as_ref()
+            .and_then(|split| split.parents.get(effect))
+            .is_some_and(|parents| parents.contains(effect))
     }
 
     /// Runs the command on each file of the open batch, if any, parents first when split;
@@ -382,7 +405,7 @@ fn load_order<'a>(
 }
 
 /// The effects each effect references, through `reference` generators (including those inside
-/// named custom generator types) and effect triggers. An effect's reference to itself is left out.
+/// named custom generator types) and effect triggers, including an effect's reference to itself.
 pub(crate) fn effect_references(spec: &spec::Spec) -> BTreeMap<String, BTreeSet<String>> {
     let mut references = BTreeMap::new();
     for (key, effect) in &spec.effects {
@@ -396,7 +419,6 @@ pub(crate) fn effect_references(spec: &spec::Spec) -> BTreeMap<String, BTreeSet<
         {
             parents.insert(parent.clone());
         }
-        parents.remove(key);
         if !parents.is_empty() {
             references.insert(key.clone(), parents);
         }
@@ -487,13 +509,14 @@ impl BatchBuilder {
         self
     }
 
-    /// Loads `effect`'s files after `parent`'s, such as when `effect` references `parent`. Only
-    /// used with [`split_by_effect`](Self::split_by_effect).
+    /// Loads `effect`'s files after `parent`'s, such as when `effect` references `parent`. With
+    /// `parent` the same as `effect`, its inputs load in order even across column lists. Only used
+    /// with [`split_by_effect`](Self::split_by_effect).
     pub fn load_after(mut self, effect: impl Into<String>, parent: impl Into<String>) -> Self {
-        let (effect, parent) = (effect.into(), parent.into());
-        if effect != parent {
-            self.parents.entry(effect).or_default().insert(parent);
-        }
+        self.parents
+            .entry(effect.into())
+            .or_default()
+            .insert(parent.into());
         self
     }
 }
@@ -916,6 +939,55 @@ mod tests {
     }
 
     #[test]
+    fn a_self_referencing_effect_keeps_input_order_across_column_lists() {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("log");
+        let (mut channel, _rx) = batch(
+            build::batch()
+                .command(logging_command(&log))
+                .split_by_effect()
+                .load_after("user", "user"),
+            dir.path(),
+            false,
+        );
+
+        send_to(&mut channel, 1, "user", json!({ "id": 1 })).unwrap();
+        send_to(&mut channel, 2, "user", json!({ "id": 2, "parent": 1 })).unwrap();
+        send_to(&mut channel, 3, "user", json!({ "id": 3 })).unwrap();
+        send_to(&mut channel, 4, "user", json!({ "id": 4 })).unwrap();
+        send_to(&mut channel, 5, "event", json!({ "id": 5 })).unwrap();
+        send_to(&mut channel, 6, "event", json!({ "id": 6, "x": 1 })).unwrap();
+        send_to(&mut channel, 7, "event", json!({ "id": 7 })).unwrap();
+        assert_eq!(
+            kept_files(dir.path()),
+            [
+                "00000001/event",
+                "00000001/event-1",
+                "00000001/user",
+                "00000001/user-1",
+                "00000001/user-2"
+            ]
+        );
+
+        channel.finish().unwrap();
+        let loaded = fs::read_to_string(&log).unwrap();
+        let user_ids: Vec<_> = loaded
+            .lines()
+            .filter(|line| line.starts_with('{'))
+            .skip(3)
+            .collect();
+        assert_eq!(
+            user_ids,
+            [
+                "{\"id\":1}",
+                "{\"id\":2,\"parent\":1}",
+                "{\"id\":3}",
+                "{\"id\":4}"
+            ]
+        );
+    }
+
+    #[test]
     fn a_failed_split_file_keeps_it_and_the_files_after_it() {
         let dir = TempDir::new().unwrap();
         let command = "cat > /dev/null; if [ \"$RNGO_BATCH_EFFECT\" = post ]; then echo 'bad fk' >&2; exit 1; fi";
@@ -1040,7 +1112,10 @@ mod tests {
         assert_eq!(
             effect_references(&spec),
             BTreeMap::from([
-                ("post".to_string(), BTreeSet::from(["author".to_string()])),
+                (
+                    "post".to_string(),
+                    BTreeSet::from(["author".to_string(), "post".to_string()])
+                ),
                 ("view".to_string(), BTreeSet::from(["post".to_string()])),
             ])
         );

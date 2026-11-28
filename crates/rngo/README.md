@@ -165,7 +165,9 @@ names to lowercase, so for mixed-case tables or columns quote them in the comman
 
 Files load parents first: an effect's files load after those of every effect it references
 through a `reference` generator or an effect trigger, so foreign keys hold (in Rust, or for
-references a custom Rust generator makes, declare them with `load_after`). A batch split by
+references a custom Rust generator makes, declare them with `load_after`). An effect that
+references itself loads its rows in input order: when its column list changes, it starts a new
+file instead of going back to an earlier one. A batch split by
 effect isn't one transaction: if a file fails, the run stops with an error naming its effect and
 table, files already loaded stay loaded and are deleted, and the failed file and those after it
 are kept. For effects that reference each other in a cycle, make the foreign keys `DEFERRABLE
