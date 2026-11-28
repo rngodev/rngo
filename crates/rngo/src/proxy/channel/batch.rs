@@ -1182,6 +1182,151 @@ mod tests {
         );
     }
 
+    /// A `batch` channel parsed from a spec where `signup` references `author` and itself and
+    /// switches between two shapes, so the load order comes from `effect_references`.
+    fn signup_channel(dir: &Path, command: &str) -> Box<dyn Channel> {
+        let spec = crate::spec::from_value(json!({
+            "effects": {
+                "author": { "generator": { "type": "constant", "value": 1 } },
+                "signup": {
+                    "metadata": { "table": "signups" },
+                    "generator": {
+                        "type": "select",
+                        "options": [
+                            { "generator": { "type": "object", "properties": {
+                                "author": { "type": "reference", "effect": "author" }
+                            } } },
+                            { "generator": { "type": "object", "properties": {
+                                "author": { "type": "reference", "effect": "author" },
+                                "referrer": { "type": "reference", "effect": "signup" }
+                            } } }
+                        ]
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        let channel: spec::Channel = serde_json::from_value(json!({
+            "type": "batch", "command": command, "split": "effect", "size": 5
+        }))
+        .unwrap();
+        let builder = Batch::parser()
+            .parse(&channel, &ChannelParseContext::new(&[], &spec))
+            .unwrap();
+        let (tx, _rx) = mpsc::channel();
+        builder
+            .build(ChannelBuildContext::new("db", OutputSender::new("db", tx)).with_dir(Some(dir)))
+            .unwrap()
+    }
+
+    /// A loader that appends each row's `id` to `<dir>/loaded/<table>`, exiting non-zero if the
+    /// row's `author` or `referrer` isn't loaded yet, or its `id` is `fail_id`.
+    fn checking_loader(dir: &Path, fail_id: Option<u64>) -> String {
+        let loaded = dir.join("loaded");
+        fs::create_dir_all(&loaded).unwrap();
+        let script = dir.join("loader.sh");
+        let fail_id = fail_id.map(|id| id.to_string()).unwrap_or_default();
+        fs::write(
+            &script,
+            format!(
+                r#"loaded='{loaded}'
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  for ref in author:author referrer:signups; do
+    value=$(printf '%s' "$line" | sed -n "s/.*\"${{ref%%:*}}\":\([0-9]*\).*/\1/p")
+    if [ -n "$value" ] && ! grep -qx "$value" "$loaded/${{ref#*:}}" 2>/dev/null; then
+      echo "$RNGO_BATCH_TABLE $id references missing ${{ref#*:}} $value" >&2
+      exit 1
+    fi
+  done
+  if [ "$id" = '{fail_id}' ]; then echo "rejected $id" >&2; exit 1; fi
+  echo "$id" >> "$loaded/$RNGO_BATCH_TABLE"
+done
+"#,
+                loaded = loaded.display()
+            ),
+        )
+        .unwrap();
+        format!("sh '{}'", script.display())
+    }
+
+    /// Sends, in batches of 5: authors 1, 3 and 9, and signups whose second shape refers back
+    /// to an earlier signup. Batch 2 opens with the second shape, so grouping by shape alone
+    /// would load 8 before the 7 it references.
+    fn send_signups(channel: &mut Box<dyn Channel>) -> Result<(), ChannelError> {
+        let a = |id: u64, author: u64| ("signup", json!({ "id": id, "author": author }));
+        let b = |id: u64, author: u64, referrer: u64| {
+            (
+                "signup",
+                json!({ "id": id, "author": author, "referrer": referrer }),
+            )
+        };
+        let author = |id: u64| ("author", json!({ "id": id }));
+        let inputs = [
+            author(1),
+            a(2, 1),
+            author(3),
+            b(4, 1, 2),
+            a(5, 3),
+            b(6, 3, 5),
+            a(7, 1),
+            b(8, 3, 7),
+            author(9),
+            a(10, 9),
+            b(11, 9, 10),
+        ];
+        for (id, (effect, data)) in (1..).zip(inputs) {
+            send_to(channel, id, effect, data)?;
+        }
+        channel.finish()
+    }
+
+    fn loaded(dir: &Path, table: &str) -> Vec<u64> {
+        fs::read_to_string(dir.join("loaded").join(table))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn split_batches_load_every_row_after_what_it_references() {
+        let dir = TempDir::new().unwrap();
+        let leftover = dir.path().join("batches/db/00000002");
+        fs::create_dir_all(&leftover).unwrap();
+        fs::write(leftover.join("signup"), "kept\n").unwrap();
+
+        let mut channel = signup_channel(dir.path(), &checking_loader(dir.path(), None));
+        send_signups(&mut channel).unwrap();
+
+        assert_eq!(loaded(dir.path(), "author"), [1, 3, 9]);
+        assert_eq!(loaded(dir.path(), "signups"), [2, 4, 5, 6, 7, 8, 10, 11]);
+        assert_eq!(kept_files(dir.path()), ["00000002/signup"]);
+        assert_eq!(
+            fs::read_to_string(leftover.join("signup")).unwrap(),
+            "kept\n"
+        );
+    }
+
+    #[test]
+    fn a_split_batch_failing_midway_keeps_the_failed_file_and_those_after_it() {
+        let dir = TempDir::new().unwrap();
+        let mut channel = signup_channel(dir.path(), &checking_loader(dir.path(), Some(8)));
+        let error = send_signups(&mut channel).unwrap_err();
+
+        assert_eq!(loaded(dir.path(), "author"), [1, 3, 9]);
+        assert_eq!(loaded(dir.path(), "signups"), [2, 4, 5, 6, 7]);
+        assert_eq!(
+            kept_files(dir.path()),
+            ["00000002/signup-2", "00000002/signup-3"]
+        );
+        let message = error.to_string();
+        assert!(message.contains("effect `signup`"), "{message}");
+        assert!(message.contains("table `signups`"), "{message}");
+        assert!(message.contains("rejected 8"), "{message}");
+        assert!(message.contains("00000002/signup-2"), "{message}");
+    }
+
     #[test]
     fn a_zero_size_is_a_build_error() {
         let (tx, _rx) = mpsc::channel();
