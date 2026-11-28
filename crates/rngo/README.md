@@ -167,7 +167,10 @@ Files load parents first: an effect's files load after those of every effect it 
 through a `reference` generator or an effect trigger, so foreign keys hold (in Rust, or for
 references a custom Rust generator makes, declare them with `load_after`). An effect that
 references itself loads its rows in input order: when its column list changes, it starts a new
-file instead of going back to an earlier one. A batch split by
+file instead of going back to an earlier one. Each file means one command run, so keep an
+effect's columns the same on every row: rather than a top-level `select` between objects of
+different shapes, use one object whose optional fields are `null` (a `select` between a `null`
+constant and a value), which loads as `NULL`. A batch split by
 effect isn't one transaction: if a file fails, the run stops with an error naming its effect and
 table, files already loaded stay loaded and are deleted, and the failed file and those after it
 are kept. For effects that reference each other in a cycle, make the foreign keys `DEFERRABLE
