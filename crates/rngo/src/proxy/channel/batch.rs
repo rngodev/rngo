@@ -94,8 +94,8 @@ impl Batch {
         ChannelError::write(self.channel_key.clone(), source)
     }
 
-    /// The directory holding the files of batch `number` split by effect.
-    fn split_dir(&self, number: u64) -> PathBuf {
+    /// The path of batch `number`: its file, or the directory of its files when split by effect.
+    fn batch_path(&self, number: u64) -> PathBuf {
         self.dir.join(format!("{number:08}"))
     }
 
@@ -109,6 +109,9 @@ impl Batch {
         if self.open.is_none() {
             fs::create_dir_all(&self.dir).map_err(|e| self.write_error(e))?;
             self.next_number += 1;
+            while self.batch_path(self.next_number).exists() {
+                self.next_number += 1;
+            }
             self.open = Some(OpenBatch {
                 number: self.next_number,
                 files: vec![],
@@ -131,12 +134,12 @@ impl Batch {
 
         let (file, path) = match &key {
             None => {
-                let path = self.dir.join(format!("{number:08}"));
-                let file = File::create(&path).map_err(|e| self.write_error(e))?;
+                let path = self.batch_path(number);
+                let file = File::create_new(&path).map_err(|e| self.write_error(e))?;
                 (file, path)
             }
             Some((effect, _)) => {
-                let dir = self.split_dir(number);
+                let dir = self.batch_path(number);
                 fs::create_dir_all(&dir).map_err(|e| self.write_error(e))?;
                 create_numbered(&dir, &file_name(effect)).map_err(|e| self.write_error(e))?
             }
@@ -205,7 +208,7 @@ impl Batch {
         }
 
         if self.split.is_some() {
-            let dir = self.split_dir(number);
+            let dir = self.batch_path(number);
             if let Err(error) = fs::remove_dir(&dir) {
                 self.warn(format!(
                     "failed to delete batch directory {}: {error}",
@@ -1143,6 +1146,40 @@ mod tests {
             let errors = Batch::parser().parse(&channel, &context).err().unwrap();
             assert_eq!(errors[0].path(), ["split".to_string()], "{split}");
         }
+    }
+
+    #[test]
+    fn batches_skip_numbers_a_previous_run_left_behind() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("batches/db");
+        fs::create_dir_all(root.join("00000002")).unwrap();
+        fs::write(root.join("00000001"), "kept\n").unwrap();
+        fs::write(root.join("00000002/user"), "kept\n").unwrap();
+
+        let loaded = dir.path().join("loaded");
+        let command = format!("cat >> {}", loaded.display());
+        let (mut channel, _rx) = batch(build::batch().command(&command), dir.path(), false);
+        send(&mut channel, 1).unwrap();
+        channel.finish().unwrap();
+
+        let (mut channel, _rx) = batch(
+            build::batch().command(&command).split_by_effect(),
+            dir.path(),
+            false,
+        );
+        send(&mut channel, 2).unwrap();
+        channel.finish().unwrap();
+
+        assert_eq!(fs::read_to_string(root.join("00000001")).unwrap(), "kept\n");
+        assert_eq!(
+            fs::read_to_string(root.join("00000002/user")).unwrap(),
+            "kept\n"
+        );
+        assert_eq!(kept_files(dir.path()), ["00000001", "00000002/user"]);
+        assert_eq!(
+            fs::read_to_string(&loaded).unwrap(),
+            "{\"id\":1}\n{\"id\":2}\n"
+        );
     }
 
     #[test]
