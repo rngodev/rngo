@@ -1,0 +1,5 @@
+type: sql
+query: >
+  select count(*) from metadata
+  where type = 'batch' and (data ->> 'exit_status') is not 0;
+expect: result == 0

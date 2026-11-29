@@ -2,7 +2,7 @@ trigger: "hz(1, day)"
 end: now
 channel: db
 metadata:
-  table: AUTHORS
+  table: authors
 generator:
   type: object
   properties:

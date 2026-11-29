@@ -162,14 +162,19 @@ and runs the command once per file, with three more variables:
   name in double quotes with any `"` in it doubled (`"Posts"`, `"id","createdAt"`).
 
 ```text
-psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "\copy $RNGO_BATCH_TABLE_QUOTED ($RNGO_BATCH_COLUMNS_QUOTED) FROM '$RNGO_BATCH_FILE' WITH (FORMAT csv)"
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "\copy $RNGO_BATCH_TABLE_QUOTED ($RNGO_BATCH_COLUMNS_QUOTED) FROM pstdin WITH (FORMAT csv)"
 ```
 
-On Neon, use the direct (non-pooled) connection string for bulk loads. Postgres folds unquoted
-names to lowercase, so use the quoted variables for mixed-case tables or columns. Double quotes
+`FROM pstdin` reads the file from `psql`'s stdin, so the command needs no path; use
+`RNGO_BATCH_FILE` for loaders that only read files, such as SQLite `.import` and DuckDB
+`read_csv`. On Neon, use the direct (non-pooled) connection string for bulk loads.
+
+Postgres folds unquoted names to lowercase, so use the quoted variables for mixed-case tables
+or columns. Quoted names are case-sensitive: `metadata.table` and the keys of the effect's
+data must then match the database's names exactly (`authors`, not `AUTHORS`). Double quotes
 also quote names in SQLite and DuckDB; MySQL uses backticks by default, so build its names from
 the unquoted variables. On Windows the command runs under `cmd`, which can't nest the quoted
-values inside a double-quoted argument such as `psql -c "..."`: read them from a script instead.
+names inside a double-quoted argument such as `psql -c "..."`: read them from a script instead.
 
 Files load parents first: an effect's files load after those of every effect it references
 through a `reference` generator or an effect trigger, so foreign keys hold (in Rust, or for
