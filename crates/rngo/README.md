@@ -135,7 +135,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 backdated inputs, use `batch()` instead: it appends inputs to numbered files under the proxy's
 `dir` (a temporary directory if unset) and runs its command once per file (every `size` inputs,
 10,000 by default, and once more at `finish`), with the file's path in `RNGO_BATCH_FILE` and its
-contents on stdin. A command that exits non-zero fails the run, and its file is kept. With `psql`,
+contents on stdin. It also loads a partial batch before the proxy sends an input to another
+channel or waits in realtime, so an input on another channel (such as an API call reading a row)
+finds what it depends on; a spec that switches channels often therefore loads small batches. A
+command that exits non-zero fails the run, and its file is kept. With `psql`,
 `-1` makes each batch one transaction, and `ON_ERROR_STOP` is needed for it to fail at all:
 without it, `psql` exits 0 after a failed statement and the batch rolls back silently.
 

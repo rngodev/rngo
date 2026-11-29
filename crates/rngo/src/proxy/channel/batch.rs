@@ -316,6 +316,10 @@ impl Channel for Batch {
         Ok(vec![])
     }
 
+    fn flush(&mut self) -> Result<(), ChannelError> {
+        self.deliver()
+    }
+
     fn finish(&mut self) -> Result<(), ChannelError> {
         self.deliver()
     }
@@ -491,7 +495,7 @@ impl BatchBuilder {
     }
 
     /// The most inputs a batch holds before it is sent (10,000 by default), across all its files.
-    /// Ignored in realtime, where each input is sent on its own.
+    /// The proxy also sends a partial batch before sending to another channel or waiting.
     pub fn size(mut self, size: usize) -> Self {
         self.size = Some(size);
         self
@@ -552,7 +556,7 @@ impl ChannelBuilder for BatchBuilder {
             channel_key: channel_key.to_string(),
             format,
             command,
-            size: if context.realtime() { 1 } else { size },
+            size,
             dir,
             outputs: context.outputs(),
             split: self.split.then_some(Split {
@@ -782,15 +786,23 @@ mod tests {
     }
 
     #[test]
-    fn realtime_sends_each_input_on_its_own() {
+    fn flush_sends_a_partial_batch_and_realtime_keeps_the_size() {
         let dir = TempDir::new().unwrap();
         let loaded = dir.path().join("loaded");
         let command = format!("cat >> {}; echo loaded", loaded.display());
         let (mut channel, rx) = batch(build::batch().command(command).size(10), dir.path(), true);
 
         send(&mut channel, 1).unwrap();
-        assert_eq!(fs::read_to_string(&loaded).unwrap(), "{\"id\":1}\n");
+        send(&mut channel, 2).unwrap();
+        assert!(!loaded.exists());
+
+        channel.flush().unwrap();
+        assert_eq!(
+            fs::read_to_string(&loaded).unwrap(),
+            "{\"id\":1}\n{\"id\":2}\n"
+        );
         assert!(batches(dir.path()).is_empty());
+        channel.flush().unwrap();
 
         let output = rx.try_recv().unwrap();
         assert_eq!(output.data, "loaded");
@@ -1062,6 +1074,7 @@ mod tests {
         );
 
         send_to(&mut channel, 1, "user", json!({ "id": 1, "name": "a" })).unwrap();
+        channel.flush().unwrap();
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
             "user user id,name\n1,\"a\"\n"

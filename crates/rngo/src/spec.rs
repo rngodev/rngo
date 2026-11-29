@@ -295,7 +295,8 @@ pub struct Channel {
     /// stdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and
     /// `batch` (appends inputs to a file in the run directory and runs `command` on each full
     /// file, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the
-    /// inputs per batch, 10000 by default, and is ignored with `--realtime`; `split: effect` writes
+    /// inputs per batch, 10000 by default, and a partial batch is sent before the run switches to
+    /// another channel or waits in `--realtime`; `split: effect` writes
     /// one file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,
     /// `RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`). Each accepts an optional `format`.
     #[serde(rename = "type")]
