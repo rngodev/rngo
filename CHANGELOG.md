@@ -16,8 +16,6 @@ Each release has a section named after its version. Changes that break existing 
 
 ### Changed
 
-- **Breaking (log):** the log is now version 2 (`SqliteLog::VERSION`), for the new `batch` metadata type. The tables are unchanged, so existing signals keep working, but `SqliteLog::in_dir` won't reopen a version-1 log; see [MIGRATING.md](MIGRATING.md#version-2).
-
 - When a channel fails mid-run, `rngo eval` still finishes the other channels and commits the log before reporting the error.
 - **Breaking (Rust API):** `Channel::finish` returns `Result<(), ChannelError>` and `Proxy::finish` returns `Result<(), ProxyError>`, so a channel can report a failure while finishing. `Proxy::finish` finishes every channel before returning the first error. To migrate, a custom channel that overrides `finish` returns `Ok(())`. Callers of `Proxy::finish` that use `?` into `Box<dyn Error>` need no change; code that matched on its `LogError` matches `ProxyError::Log` instead.
 

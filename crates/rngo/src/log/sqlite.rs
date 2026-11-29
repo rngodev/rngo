@@ -65,7 +65,7 @@ struct State {
 impl SqliteLog {
     /// The version of the table layout this rngo writes and reads, stored in each log's
     /// `PRAGMA user_version`.
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 1;
 
     /// Opens (creating if needed) `log.sqlite` in `directory`, which must already exist. An existing
     /// log with another layout version is left untouched and reported as
@@ -529,7 +529,7 @@ mod tests {
     fn a_log_of_another_version_is_refused_and_left_unchanged() {
         let tmp = TempDir::new().unwrap();
         open(tmp.path())
-            .execute_batch("CREATE TABLE inputs (id INTEGER); PRAGMA user_version = 1;")
+            .execute_batch("CREATE TABLE inputs (id INTEGER); PRAGMA user_version = 2;")
             .unwrap();
 
         let error = SqliteLog::in_dir(tmp.path()).unwrap_err();
@@ -537,13 +537,13 @@ mod tests {
         assert!(matches!(
             error,
             LogError::UnsupportedVersion {
-                found: Some(1),
-                supported: 2,
+                found: Some(2),
+                supported: 1,
                 ..
             }
         ));
-        assert!(error.to_string().contains("uses log version 1"), "{error}");
-        assert_eq!(user_version(tmp.path()), 1);
+        assert!(error.to_string().contains("uses log version 2"), "{error}");
+        assert_eq!(user_version(tmp.path()), 2);
         let journal_mode: String = open(tmp.path())
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap();
