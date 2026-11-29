@@ -38,6 +38,12 @@ pub trait Channel: std::fmt::Debug + Send {
         input: &Input,
         context: &SendContext,
     ) -> Result<Vec<ChannelOutput>, ChannelError>;
+    /// Delivers anything the channel holds back, such as a partial batch. The proxy calls it
+    /// before sending to another channel and before a realtime wait, so inputs sent elsewhere can
+    /// rely on this channel's earlier inputs having arrived.
+    fn flush(&mut self) -> Result<(), ChannelError> {
+        Ok(())
+    }
     /// Delivers anything the channel still holds and stops it. Called once, when the proxy
     /// finishes; an error means some inputs never reached their destination.
     fn finish(&mut self) -> Result<(), ChannelError> {

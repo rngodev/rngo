@@ -26,6 +26,7 @@ pub struct Proxy {
     realtime: bool,
     on_wait: Option<OnWait>,
     stop: StopHandle,
+    last_channel: Option<String>,
     started: bool,
     finished: bool,
 }
@@ -36,7 +37,9 @@ impl Proxy {
     }
 
     /// Logs `input` and sends it to its channel ([`Input::channel`]), if it has one. In realtime
-    /// mode, first waits until its timestamp. Once stopped, does nothing. The first call records the
+    /// mode, first waits until its timestamp. Before a wait, and before sending to a different
+    /// channel than the last input's, flushes that last channel ([`Channel::flush`]), so `input`
+    /// can rely on earlier inputs having arrived. Once stopped, does nothing. The first call records the
     /// `simulation_start` timing. An input naming a channel the proxy doesn't have is
     /// [`ProxyError::UnknownChannel`], and isn't logged.
     pub fn send(&mut self, input: &Input) -> Result<(), ProxyError> {
@@ -45,8 +48,15 @@ impl Proxy {
             self.record_timing("simulation_start")?;
         }
 
-        if self.stop.is_stopped() || (self.realtime && !self.wait_until(input.timestamp)) {
+        if self.stop.is_stopped() {
             return Ok(());
+        }
+
+        if self.realtime && input.timestamp > Timestamp::now() {
+            self.flush_last()?;
+            if !self.wait_until(input.timestamp) {
+                return Ok(());
+            }
         }
 
         if let Some(channel_key) = &input.channel
@@ -58,11 +68,16 @@ impl Proxy {
             });
         }
 
+        if input.channel.is_some() && self.last_channel != input.channel {
+            self.flush_last()?;
+        }
+
         self.log_writer.push_input(input.clone())?;
 
         if let Some(channel_key) = &input.channel
             && let Some(channel) = self.channels.get_mut(channel_key)
         {
+            self.last_channel = Some(channel_key.clone());
             for output in channel.send(input, &SendContext::new())? {
                 self.log_writer
                     .push_output(output.into_output(channel_key, Some(input.id)))?;
@@ -71,6 +86,19 @@ impl Proxy {
 
         self.drain_outputs()?;
         Ok(())
+    }
+
+    /// Flushes the channel the last input went to, if any, and logs its outputs.
+    fn flush_last(&mut self) -> Result<(), ProxyError> {
+        let Some(key) = self.last_channel.take() else {
+            return Ok(());
+        };
+        let flushed = match self.channels.get_mut(&key) {
+            Some(channel) => channel.flush(),
+            None => Ok(()),
+        };
+        self.drain_outputs()?;
+        Ok(flushed?)
     }
 
     /// A handle that can stop this proxy from any thread.
@@ -232,6 +260,7 @@ impl ProxyBuilder {
             realtime: self.realtime,
             on_wait: self.on_wait,
             stop: self.stop,
+            last_channel: None,
             started: false,
             finished: false,
         })
@@ -638,6 +667,164 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["simulation_start", "simulation_end"]);
+    }
+
+    #[derive(Debug)]
+    struct Holding {
+        key: String,
+        events: Arc<Mutex<Vec<String>>>,
+        fail: bool,
+    }
+
+    impl Channel for Holding {
+        fn send(
+            &mut self,
+            input: &Input,
+            _context: &SendContext,
+        ) -> Result<Vec<ChannelOutput>, crate::ChannelError> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("send {} {}", self.key, input.id));
+            Ok(vec![])
+        }
+
+        fn flush(&mut self) -> Result<(), crate::ChannelError> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("flush {}", self.key));
+            if self.fail {
+                Err(crate::ChannelError::exited(
+                    self.key.clone(),
+                    "exit status: 1",
+                    "",
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct HoldingBuilder {
+        events: Arc<Mutex<Vec<String>>>,
+        fail: bool,
+    }
+
+    impl ChannelBuilder for HoldingBuilder {
+        fn build(
+            self: Box<Self>,
+            context: ChannelBuildContext,
+        ) -> Result<Box<dyn Channel>, BuildErrors> {
+            Ok(Box::new(Holding {
+                key: context.key().to_string(),
+                events: self.events,
+                fail: self.fail,
+            }))
+        }
+    }
+
+    fn holding_proxy(builder: ProxyBuilder, events: &Arc<Mutex<Vec<String>>>) -> Proxy {
+        let holding = |fail| HoldingBuilder {
+            events: events.clone(),
+            fail,
+        };
+        builder
+            .channel("db", holding(false))
+            .channel("api", holding(false))
+            .channel("bad", holding(true))
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn switching_channels_flushes_the_last_one_first() {
+        let events = Arc::new(Mutex::new(vec![]));
+        let mut proxy = holding_proxy(Proxy::builder(), &events);
+
+        proxy.send(&input(1).channel("db")).unwrap();
+        proxy.send(&input(2).channel("db")).unwrap();
+        proxy.send(&unrouted(3)).unwrap();
+        proxy.send(&input(4).channel("api")).unwrap();
+        proxy.send(&input(5).channel("db")).unwrap();
+
+        assert_eq!(
+            *events.lock().unwrap(),
+            [
+                "send db 1",
+                "send db 2",
+                "flush db",
+                "send api 4",
+                "flush api",
+                "send db 5",
+            ]
+        );
+    }
+
+    #[test]
+    fn realtime_flushes_the_last_channel_before_waiting() {
+        let events = Arc::new(Mutex::new(vec![]));
+        let mut proxy = holding_proxy(Proxy::builder().realtime(true), &events);
+
+        let mut past = input(1).channel("db");
+        past.timestamp -= SignedDuration::from_secs(10);
+        let mut future = input(2).channel("db");
+        future.timestamp += SignedDuration::from_millis(50);
+
+        proxy.send(&past).unwrap();
+        proxy.send(&past.clone()).unwrap();
+        proxy.send(&future).unwrap();
+
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["send db 1", "send db 1", "flush db", "send db 2"]
+        );
+    }
+
+    #[test]
+    fn a_failed_flush_is_an_error_and_the_next_input_is_not_logged() {
+        let log = Arc::new(RecordingLog::default());
+        let events = Arc::new(Mutex::new(vec![]));
+        let mut proxy = holding_proxy(Proxy::builder().log_writer(log.clone()), &events);
+
+        proxy.send(&input(1).channel("bad")).unwrap();
+        let error = proxy.send(&input(2).channel("db")).unwrap_err();
+
+        assert!(matches!(error, ProxyError::Channel(_)), "{error}");
+        let ids: Vec<_> = log.inputs.lock().unwrap().iter().map(|i| i.id).collect();
+        assert_eq!(ids, [1]);
+        assert_eq!(*events.lock().unwrap(), ["send bad 1", "flush bad"]);
+    }
+
+    #[test]
+    fn a_batch_is_loaded_before_an_input_on_another_channel_reads_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let table = dir.path().join("table");
+        let log = Arc::new(RecordingLog::default());
+        let mut proxy = Proxy::builder()
+            .log_writer(log.clone())
+            .dir(dir.path())
+            .channel(
+                "db",
+                crate::build::batch().command(format!("cat >> {}", table.display())),
+            )
+            .channel("api", channel::Exec::builder())
+            .build()
+            .unwrap();
+
+        for id in 1..=3 {
+            let mut row = input(id).channel("db");
+            row.data = json!(id);
+            proxy.send(&row).unwrap();
+        }
+        let mut read = input(4).channel("api");
+        read.data = json!(format!("wc -l < {}", table.display()));
+        proxy.send(&read).unwrap();
+        proxy.finish().unwrap();
+
+        let outputs = log.outputs.lock().unwrap();
+        let read = outputs.iter().find(|o| o.input_id == Some(4)).unwrap();
+        assert_eq!(read.data.trim(), "3");
     }
 
     #[test]
