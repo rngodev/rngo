@@ -1,3 +1,4 @@
+use crate::Metadata;
 use crate::effect::generator::GeneratorMetadata;
 use jiff::Timestamp;
 use serde::Serialize;
@@ -80,16 +81,23 @@ impl ChannelOutput {
     }
 }
 
-/// Lets a channel report outputs outside of `send` (e.g. from a reader thread); each is
-/// timestamped when sent and tied to no input.
+/// A row a channel sends to the proxy to log.
+#[derive(Debug)]
+pub(crate) enum LogRow {
+    Output(Output),
+    Metadata(Metadata),
+}
+
+/// Lets a channel report outputs outside of `send` (e.g. from a reader thread), each
+/// timestamped when sent and tied to no input, and write metadata rows to the log.
 #[derive(Clone, Debug)]
 pub struct OutputSender {
     channel: String,
-    tx: Sender<Output>,
+    tx: Sender<LogRow>,
 }
 
 impl OutputSender {
-    pub(crate) fn new(channel: impl Into<String>, tx: Sender<Output>) -> Self {
+    pub(crate) fn new(channel: impl Into<String>, tx: Sender<LogRow>) -> Self {
         OutputSender {
             channel: channel.into(),
             tx,
@@ -97,6 +105,13 @@ impl OutputSender {
     }
 
     pub fn send(&self, output: ChannelOutput) {
-        let _ = self.tx.send(output.into_output(&self.channel, None));
+        let _ = self
+            .tx
+            .send(LogRow::Output(output.into_output(&self.channel, None)));
+    }
+
+    /// Writes `metadata` to the log as is.
+    pub fn metadata(&self, metadata: Metadata) {
+        let _ = self.tx.send(LogRow::Metadata(metadata));
     }
 }

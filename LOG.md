@@ -4,7 +4,7 @@ Each `rngo eval` writes its run to `log.sqlite` in its run directory (`.rngo/eva
 
 ## Version
 
-This layout is **version 1**. A log records its version in SQLite's `user_version` header (`PRAGMA user_version`), and `SqliteLog::VERSION` is the version a given rngo reads and writes. Opening an existing log of another version, or one written before logs were versioned, is an error that leaves the file untouched.
+This layout is **version 2**. A log records its version in SQLite's `user_version` header (`PRAGMA user_version`), and `SqliteLog::VERSION` is the version a given rngo reads and writes. Opening an existing log of another version, or one written before logs were versioned, is an error that leaves the file untouched.
 
 All timestamps are milliseconds since the Unix epoch, and JSON columns hold JSON text (query them with SQLite's `->>` operator or `json_extract`).
 
@@ -50,6 +50,22 @@ These types are part of the contract:
 
 - `skipped`: an attempt an effect skipped (for example, a reference with nothing to refer to). `timestamp` is the attempt's simulated time; `data` is `{ "effect": <key>, "metadata": [<generator metadata>] }`.
 - `timing`: wall-clock marks for the run. `data` is `{ "key": "simulation_start" | "simulation_end", "timestamp": <ms> }`. A run that sends no input has neither.
+- `batch`: one per run of a `batch` channel's command. `segment` is the channel key. `data` is `{ "channel", "batch", "effect", "table", "first_input_id", "last_input_id", "size", "started_at", "ended_at", "exit_status" }`:
+  - `batch`: the batch's number on its channel. Numbers increase through the run but can skip numbers whose files an earlier run left in the directory.
+  - `effect` / `table`: with `split: effect`, the file's effect and table (as in `RNGO_BATCH_EFFECT` and `RNGO_BATCH_TABLE`); otherwise null. A batch split by effect has one row per file.
+  - `first_input_id` / `last_input_id`: the first and last input in the file. It holds the channel's inputs between them (of its effect, with `split`), except those whose format failed (which have error outputs instead) and, with `split`, those whose keys put them in another file.
+  - `size`: how many inputs the file held.
+  - `started_at` / `ended_at`: wall-clock milliseconds when the command started and exited. The command's outputs fall between them.
+  - `exit_status`: the command's exit code, or null if a signal killed it.
+
+  A command that fails still writes its row before the run stops; the files of its batch that never ran have none. A batch interrupted by a second Ctrl-C may have no row. To check every batch loaded:
+
+  ```yaml
+  batches-loaded:
+    type: sql
+    query: SELECT count(*) FROM metadata WHERE type = 'batch' AND (data ->> 'exit_status') IS NOT 0
+    expect: result == 0
+  ```
 - `signal`: one per signal, written by the audit. `data` is `{ "key": <signal key>, "status": "success", "value": <query result>, "eval": { "expectation": <expect>, "passed": <bool> } | null }`, or `{ "key": <signal key>, "status": "error", "error": <message> }`.
 
 Types starting with `_` (such as `_unique_reference`) are rngo's own bookkeeping and may change in any release.

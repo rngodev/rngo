@@ -6,6 +6,10 @@ A spec declares the format it uses with a top-level `version`. A spec with no `v
 
 Editors can validate and autocomplete specs with the JSON Schemas in `schema/v1/`. `rngo init` adds the `$schema` line to a new `spec.yml`.
 
+### Version 2
+
+Adds the `batch` metadata type, one row per run of a `batch` channel's command. The tables are unchanged, so signals written for version 1 keep working. Logs of version 1 can still be read directly with SQLite, but `SqliteLog::in_dir` won't reopen them; start a new log instead.
+
 ### Version 1
 
 The first versioned format. Specs written before versioning were already in it if they use `prototypes`, `generators` and flat `channels`. If `rngo` reports a key from before versioning, update it:

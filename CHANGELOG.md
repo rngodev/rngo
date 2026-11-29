@@ -12,7 +12,11 @@ Each release has a section named after its version. Changes that break existing 
 - A `csv` format (`type: csv`, `build::csv_format()`) that writes an input's `data` object as one CSV row with no header, for bulk loaders such as Postgres `COPY`: one field per key in key order, `null` as an empty field, strings always quoted, arrays and objects as quoted JSON. Data that isn't an object is reported as an error output and left out.
 - `split: effect` on a `batch` channel (`BatchBuilder::split_by_effect`) writes one file per effect and column list, and runs the command once per file, parents first, with `RNGO_BATCH_EFFECT`, `RNGO_BATCH_TABLE` (the effect's `metadata.table`, else its key) and `RNGO_BATCH_COLUMNS` set. A failed file stops the run and is kept with the files after it; files already loaded stay loaded. `BatchBuilder::effect_table` and `load_after` set tables and load order in Rust, and `ChannelError::with_batch_target` names a failed file's effect and table.
 
+- Each run of a `batch` channel's command writes a `batch` metadata row to the log (documented in [LOG.md](LOG.md)): its channel, batch number, effect and table (with `split: effect`), first and last input id, size, start and end times, and exit status, so a signal can check that every batch loaded. A failed command writes its row before the run stops. `OutputSender::metadata` lets a custom channel write metadata rows too.
+
 ### Changed
+
+- **Breaking (log):** the log is now version 2 (`SqliteLog::VERSION`), for the new `batch` metadata type. The tables are unchanged, so existing signals keep working, but `SqliteLog::in_dir` won't reopen a version-1 log; see [MIGRATING.md](MIGRATING.md#version-2).
 
 - When a channel fails mid-run, `rngo eval` still finishes the other channels and commits the log before reporting the error.
 - **Breaking (Rust API):** `Channel::finish` returns `Result<(), ChannelError>` and `Proxy::finish` returns `Result<(), ProxyError>`, so a channel can report a failure while finishing. `Proxy::finish` finishes every channel before returning the first error. To migrate, a custom channel that overrides `finish` returns `Ok(())`. Callers of `Proxy::finish` that use `?` into `Box<dyn Error>` need no change; code that matched on its `LogError` matches `ProxyError::Log` instead.

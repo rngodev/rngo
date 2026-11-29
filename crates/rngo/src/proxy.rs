@@ -7,7 +7,7 @@ use crate::error::BuildErrors;
 use crate::{Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
 use channel::{Channel, ChannelBuildContext, ChannelBuilder, SendContext};
 use jiff::Timestamp;
-use output::{Output, OutputSender};
+use output::{LogRow, OutputSender};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ type OnWait = Box<dyn FnMut(Timestamp) + Send>;
 pub struct Proxy {
     log_writer: Arc<dyn LogWriter>,
     channels: HashMap<String, Box<dyn Channel>>,
-    output_rx: Receiver<Output>,
+    output_rx: Receiver<LogRow>,
     realtime: bool,
     on_wait: Option<OnWait>,
     stop: StopHandle,
@@ -78,7 +78,14 @@ impl Proxy {
             && let Some(channel) = self.channels.get_mut(channel_key)
         {
             self.last_channel = Some(channel_key.clone());
-            for output in channel.send(input, &SendContext::new())? {
+            let outputs = match channel.send(input, &SendContext::new()) {
+                Ok(outputs) => outputs,
+                Err(error) => {
+                    self.drain_outputs()?;
+                    return Err(error.into());
+                }
+            };
+            for output in outputs {
                 self.log_writer
                     .push_output(output.into_output(channel_key, Some(input.id)))?;
             }
@@ -157,8 +164,11 @@ impl Proxy {
     }
 
     fn drain_outputs(&mut self) -> Result<(), LogError> {
-        while let Ok(output) = self.output_rx.try_recv() {
-            self.log_writer.push_output(output)?;
+        while let Ok(row) = self.output_rx.try_recv() {
+            match row {
+                LogRow::Output(output) => self.log_writer.push_output(output)?,
+                LogRow::Metadata(metadata) => self.log_writer.push_metadata(metadata)?,
+            }
         }
         Ok(())
     }
@@ -229,7 +239,7 @@ impl ProxyBuilder {
     pub fn build(self) -> Result<Proxy, BuildErrors> {
         let mut errors = vec![];
         let mut channels = HashMap::new();
-        let (output_tx, output_rx) = mpsc::channel::<Output>();
+        let (output_tx, output_rx) = mpsc::channel::<LogRow>();
 
         let log_writer = self
             .log_writer
@@ -280,7 +290,7 @@ mod tests {
     use crate::log::Metadata;
     use crate::proxy::channel::{Channel, ChannelBuilder, render};
     use crate::proxy::format::Format;
-    use crate::proxy::output::ChannelOutput;
+    use crate::proxy::output::{ChannelOutput, Output};
     use jiff::{SignedDuration, Timestamp};
     use serde_json::{Value, json};
     use std::sync::Mutex;
@@ -825,6 +835,32 @@ mod tests {
         let outputs = log.outputs.lock().unwrap();
         let read = outputs.iter().find(|o| o.input_id == Some(4)).unwrap();
         assert_eq!(read.data.trim(), "3");
+    }
+
+    #[test]
+    fn a_failed_send_still_logs_the_rows_and_outputs_its_channel_sent() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let log = Arc::new(RecordingLog::default());
+        let mut proxy = Proxy::builder()
+            .log_writer(log.clone())
+            .dir(dir.path())
+            .channel(
+                "db",
+                crate::build::batch()
+                    .command("cat > /dev/null; echo nope >&2; exit 2")
+                    .size(1),
+            )
+            .build()
+            .unwrap();
+
+        let error = proxy.send(&input(1).channel("db")).unwrap_err();
+
+        assert!(matches!(error, ProxyError::Channel(_)), "{error}");
+        let metadata = log.metadata.lock().unwrap();
+        let batch = metadata.iter().find(|m| m.kind == "batch").unwrap();
+        assert_eq!(batch.data.as_ref().unwrap()["exit_status"], 2);
+        let outputs = log.outputs.lock().unwrap();
+        assert!(outputs.iter().any(|o| o.data == "nope"));
     }
 
     #[test]
