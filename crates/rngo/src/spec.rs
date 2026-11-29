@@ -298,7 +298,8 @@ pub struct Channel {
     /// inputs per batch, 10000 by default, and a partial batch is sent before the run switches to
     /// another channel or waits in `--realtime`; `split: effect` writes
     /// one file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,
-    /// `RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`). Each accepts an optional `format`.
+    /// `RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and
+    /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted). Each accepts an optional `format`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
     #[serde(flatten)]

@@ -28,6 +28,10 @@ const BATCH_EFFECT_VAR: &str = "RNGO_BATCH_EFFECT";
 const BATCH_TABLE_VAR: &str = "RNGO_BATCH_TABLE";
 /// The environment variable that holds the comma-separated columns of a file split by effect.
 const BATCH_COLUMNS_VAR: &str = "RNGO_BATCH_COLUMNS";
+/// The environment variable that holds the table of a file split by effect, double-quoted.
+const BATCH_TABLE_QUOTED_VAR: &str = "RNGO_BATCH_TABLE_QUOTED";
+/// The environment variable that holds the columns of a file split by effect, each double-quoted.
+const BATCH_COLUMNS_QUOTED_VAR: &str = "RNGO_BATCH_COLUMNS_QUOTED";
 
 #[derive(Debug)]
 pub(crate) struct Batch {
@@ -239,7 +243,16 @@ impl Batch {
             command
                 .env(BATCH_EFFECT_VAR, effect)
                 .env(BATCH_TABLE_VAR, table)
-                .env(BATCH_COLUMNS_VAR, file.columns.join(","));
+                .env(BATCH_COLUMNS_VAR, file.columns.join(","))
+                .env(BATCH_TABLE_QUOTED_VAR, quote_identifier(table))
+                .env(
+                    BATCH_COLUMNS_QUOTED_VAR,
+                    file.columns
+                        .iter()
+                        .map(|column| quote_identifier(column))
+                        .collect::<Vec<_>>()
+                        .join(","),
+                );
         }
         let started_at = Timestamp::now();
         let mut child = command
@@ -396,6 +409,11 @@ fn create_numbered(dir: &Path, name: &str) -> std::io::Result<(File, PathBuf)> {
     }
 }
 
+/// `name` as a double-quoted SQL identifier, with any `"` in it doubled.
+fn quote_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 /// `effects` and every effect in `parents`, each after its parents (`parents[effect]`), ties
 /// in key order. Effects caught in a cycle, and those waiting on one, come last in key order.
 fn load_order<'a>(
@@ -534,13 +552,15 @@ impl BatchBuilder {
 
     /// Writes one file per effect and column list instead of one per batch, and runs the command
     /// once per file, parents first, with `RNGO_BATCH_EFFECT`, `RNGO_BATCH_TABLE` and
-    /// `RNGO_BATCH_COLUMNS` set.
+    /// `RNGO_BATCH_COLUMNS` (comma-separated) set, plus `RNGO_BATCH_TABLE_QUOTED` and
+    /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted for SQL.
     pub fn split_by_effect(mut self) -> Self {
         self.split = true;
         self
     }
 
-    /// Sets `RNGO_BATCH_TABLE` to `table` for `effect`'s files instead of the effect key. Only
+    /// Sets `RNGO_BATCH_TABLE` (and `RNGO_BATCH_TABLE_QUOTED`) to `table` for `effect`'s files
+    /// instead of the effect key. Only
     /// used with [`split_by_effect`](Self::split_by_effect).
     pub fn effect_table(mut self, effect: impl Into<String>, table: impl Into<String>) -> Self {
         self.tables.insert(effect.into(), table.into());
@@ -1024,6 +1044,60 @@ mod tests {
              user users id,name\n{\"id\":1,\"name\":\"a\"}\n{\"id\":3,\"name\":\"c\"}\n\
              user users id\n{\"id\":2}\n"
         );
+    }
+
+    #[test]
+    fn quote_identifier_double_quotes_and_doubles_inner_quotes() {
+        assert_eq!(quote_identifier("posts"), "\"posts\"");
+        assert_eq!(quote_identifier("createdAt"), "\"createdAt\"");
+        assert_eq!(quote_identifier("a\"b"), "\"a\"\"b\"");
+        assert_eq!(quote_identifier(""), "\"\"");
+    }
+
+    #[test]
+    fn split_sets_quoted_table_and_columns() {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("log");
+        let command = format!(
+            "cat > /dev/null; printf '%s|%s\\n' \"$RNGO_BATCH_TABLE_QUOTED\" \"$RNGO_BATCH_COLUMNS_QUOTED\" >> {}",
+            log.display()
+        );
+        let (mut channel, _rx) = batch(
+            build::batch()
+                .command(command)
+                .split_by_effect()
+                .effect_table("post", "Posts\"Archive"),
+            dir.path(),
+            false,
+        );
+
+        send_to(
+            &mut channel,
+            1,
+            "post",
+            json!({ "id": 1, "createdAt": "x", "say \"hi\"": 2 }),
+        )
+        .unwrap();
+        channel.finish().unwrap();
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "\"Posts\"\"Archive\"|\"createdAt\",\"id\",\"say \"\"hi\"\"\"\n"
+        );
+    }
+
+    #[test]
+    fn unsplit_batches_set_no_quoted_variables() {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("log");
+        let command = format!(
+            "cat > /dev/null; echo \"${{RNGO_BATCH_TABLE_QUOTED-unset}} ${{RNGO_BATCH_COLUMNS_QUOTED-unset}}\" >> {}",
+            log.display()
+        );
+        let (mut channel, _rx) = batch(build::batch().command(command), dir.path(), false);
+
+        send(&mut channel, 1).unwrap();
+        channel.finish().unwrap();
+        assert_eq!(fs::read_to_string(&log).unwrap(), "unset unset\n");
     }
 
     #[test]
