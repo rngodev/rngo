@@ -1658,7 +1658,6 @@ fn batch_files(base: &Path) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-#[cfg(unix)]
 fn batch_channel_loads_every_logged_input_and_deletes_its_files() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
@@ -1678,20 +1677,26 @@ fn batch_channel_loads_every_logged_input_and_deletes_its_files() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_failed_batch_fails_the_run_and_keeps_its_file() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
-    write_batch_fixture(
-        base,
-        json!({ "type": "batch", "command": "cat > /dev/null; echo 'no such table' >&2; exit 3" }),
-    );
+    let command = if cfg!(windows) {
+        "echo no such table 1>&2 & exit 3"
+    } else {
+        "cat > /dev/null; echo 'no such table' >&2; exit 3"
+    };
+    write_batch_fixture(base, json!({ "type": "batch", "command": command }));
 
     let error = eval(Some(base), EvalOptions::default())
         .unwrap_err()
         .to_string();
 
-    assert!(error.contains("exit status: 3"), "{error}");
+    let status = if cfg!(windows) {
+        "exit code: 3"
+    } else {
+        "exit status: 3"
+    };
+    assert!(error.contains(status), "{error}");
     assert!(error.contains("no such table"), "{error}");
     let kept = batch_files(base);
     assert_eq!(kept.len(), 1);

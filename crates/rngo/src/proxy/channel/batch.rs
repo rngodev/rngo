@@ -710,7 +710,7 @@ impl ChannelParser for BatchParser {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::build;
@@ -720,9 +720,11 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
     use tempfile::TempDir;
 
+    #[cfg(unix)]
     #[derive(Debug)]
     struct FailOnEvenIds;
 
+    #[cfg(unix)]
     impl Format for FailOnEvenIds {
         fn format(
             &self,
@@ -770,6 +772,7 @@ mod tests {
         paths
     }
 
+    #[cfg(unix)]
     #[test]
     fn sends_a_batch_once_it_reaches_size_and_deletes_its_file() {
         let dir = TempDir::new().unwrap();
@@ -798,6 +801,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_command_gets_the_file_path_in_an_environment_variable() {
         let dir = TempDir::new().unwrap();
@@ -810,6 +814,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&loaded).unwrap(), "{\"id\":1}\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_batch_keeps_its_file_and_says_why() {
         let dir = TempDir::new().unwrap();
@@ -836,6 +841,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn flush_sends_a_partial_batch_and_realtime_keeps_the_size() {
         let dir = TempDir::new().unwrap();
@@ -879,6 +885,7 @@ mod tests {
         (outputs, rows)
     }
 
+    #[cfg(unix)]
     #[test]
     fn each_command_run_writes_a_batch_row() {
         let dir = TempDir::new().unwrap();
@@ -910,6 +917,7 @@ mod tests {
         assert_eq!(rows[1]["last_input_id"], 3);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_batch_row_brackets_its_command_outputs() {
         let dir = TempDir::new().unwrap();
@@ -928,6 +936,7 @@ mod tests {
         assert!(at <= rows[0]["ended_at"].as_i64().unwrap());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_format_failure_leaves_the_input_out_of_its_batch() {
         let dir = TempDir::new().unwrap();
@@ -949,6 +958,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&loaded).unwrap(), "1\n3\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn works_with_the_sql_format() {
         let dir = TempDir::new().unwrap();
@@ -982,7 +992,7 @@ mod tests {
         )
     }
 
-    /// Every file left under the channel's batch directory, relative to it.
+    /// Every file left under the channel's batch directory, relative to it, `/`-separated.
     fn kept_files(dir: &Path) -> Vec<String> {
         let root = dir.join("batches/db");
         let mut files = vec![];
@@ -996,7 +1006,14 @@ mod tests {
                 if path.is_dir() {
                     stack.push(path);
                 } else {
-                    files.push(path.strip_prefix(&root).unwrap().display().to_string());
+                    files.push(
+                        path.strip_prefix(&root)
+                            .unwrap()
+                            .components()
+                            .map(|part| part.as_os_str().to_string_lossy())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    );
                 }
             }
         }
@@ -1004,6 +1021,7 @@ mod tests {
         files
     }
 
+    #[cfg(unix)]
     /// A command that appends a line naming each file's effect, table and columns, then the
     /// file, to `log`.
     fn logging_command(log: &Path) -> String {
@@ -1013,6 +1031,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_writes_one_file_per_effect_and_column_list() {
         let dir = TempDir::new().unwrap();
@@ -1054,6 +1073,7 @@ mod tests {
         assert_eq!(quote_identifier(""), "\"\"");
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_sets_quoted_table_and_columns() {
         let dir = TempDir::new().unwrap();
@@ -1085,6 +1105,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn unsplit_batches_set_no_quoted_variables() {
         let dir = TempDir::new().unwrap();
@@ -1100,6 +1121,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&log).unwrap(), "unset unset\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_loads_parents_first() {
         let dir = TempDir::new().unwrap();
@@ -1126,6 +1148,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_self_referencing_effect_keeps_input_order_across_column_lists() {
         let dir = TempDir::new().unwrap();
@@ -1175,6 +1198,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_split_file_keeps_it_and_the_files_after_it() {
         let dir = TempDir::new().unwrap();
@@ -1208,6 +1232,7 @@ mod tests {
         assert!(message.contains("00000001/post"), "{message}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_size_counts_inputs_across_files() {
         let dir = TempDir::new().unwrap();
@@ -1233,6 +1258,7 @@ mod tests {
         assert_eq!(loaded, ["00000001/a", "00000001/b", "00000002/a"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_works_with_the_csv_format_in_realtime() {
         let dir = TempDir::new().unwrap();
@@ -1334,6 +1360,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn batches_skip_numbers_a_previous_run_left_behind() {
         let dir = TempDir::new().unwrap();
@@ -1368,6 +1395,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     /// A `batch` channel parsed from a spec where `signup` references `author` and itself and
     /// switches between two shapes, so the load order comes from `effect_references`.
     fn signup_channel(dir: &Path, command: &str) -> (Box<dyn Channel>, Receiver<LogRow>) {
@@ -1406,6 +1434,7 @@ mod tests {
         (channel, rx)
     }
 
+    #[cfg(unix)]
     /// Each batch row's batch number, effect, first and last input ids and exit status.
     fn summaries(rows: &[Value]) -> Vec<(u64, &str, u64, u64, i64)> {
         rows.iter()
@@ -1421,6 +1450,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(unix)]
     /// A loader that appends each row's `id` to `<dir>/loaded/<table>`, exiting non-zero if the
     /// row's `author` or `referrer` isn't loaded yet, or its `id` is `fail_id`.
     fn checking_loader(dir: &Path, fail_id: Option<u64>) -> String {
@@ -1452,6 +1482,7 @@ done
         format!("sh '{}'", script.display())
     }
 
+    #[cfg(unix)]
     /// Sends, in batches of 5: authors 1, 3 and 9, and signups whose second shape refers back
     /// to an earlier signup. Batch 2 opens with the second shape, so grouping by shape alone
     /// would load 8 before the 7 it references.
@@ -1483,6 +1514,7 @@ done
         channel.finish()
     }
 
+    #[cfg(unix)]
     fn loaded(dir: &Path, table: &str) -> Vec<u64> {
         fs::read_to_string(dir.join("loaded").join(table))
             .unwrap_or_default()
@@ -1491,6 +1523,7 @@ done
             .collect()
     }
 
+    #[cfg(unix)]
     #[test]
     fn split_batches_load_every_row_after_what_it_references() {
         let dir = TempDir::new().unwrap();
@@ -1533,6 +1566,7 @@ done
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_split_batch_failing_midway_keeps_the_failed_file_and_those_after_it() {
         let dir = TempDir::new().unwrap();
@@ -1578,6 +1612,116 @@ done
                     .unwrap();
             let errors = Batch::parser().parse(&channel, &context).err().unwrap();
             assert_eq!(errors[0].path(), ["size".to_string()], "{size}");
+        }
+    }
+
+    #[cfg(windows)]
+    mod windows {
+        use super::*;
+
+        #[test]
+        fn a_cmd_command_reads_the_batch_on_stdin_and_its_file_is_deleted() {
+            let dir = TempDir::new().unwrap();
+            let loaded = dir.path().join("loaded");
+            let command = format!("findstr \"^\" >> \"{}\"", loaded.display());
+            let (mut channel, rx) =
+                batch(build::batch().command(command).size(2), dir.path(), false);
+
+            send(&mut channel, 1).unwrap();
+            assert_eq!(batches(dir.path()).len(), 1);
+            send(&mut channel, 2).unwrap();
+            assert!(batches(dir.path()).is_empty());
+            channel.finish().unwrap();
+
+            assert_eq!(
+                fs::read_to_string(&loaded).unwrap().replace("\r\n", "\n"),
+                "{\"id\":1}\n{\"id\":2}\n"
+            );
+            let (_, rows) = drain(&rx);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["exit_status"], 0);
+        }
+
+        #[test]
+        fn a_cmd_command_gets_the_file_path_in_an_environment_variable() {
+            let dir = TempDir::new().unwrap();
+            let loaded = dir.path().join("loaded");
+            let command = format!("type \"%RNGO_BATCH_FILE%\" >> \"{}\"", loaded.display());
+            let (mut channel, _rx) = batch(build::batch().command(command), dir.path(), false);
+
+            send(&mut channel, 1).unwrap();
+            channel.finish().unwrap();
+            assert_eq!(fs::read_to_string(&loaded).unwrap(), "{\"id\":1}\n");
+            assert!(batches(dir.path()).is_empty());
+        }
+
+        #[test]
+        fn a_split_cmd_command_gets_the_effect_table_and_columns() {
+            let dir = TempDir::new().unwrap();
+            let log = dir.path().join("log");
+            let command = format!(
+                "echo %RNGO_BATCH_EFFECT% %RNGO_BATCH_TABLE% %RNGO_BATCH_COLUMNS% \
+                 %RNGO_BATCH_TABLE_QUOTED% %RNGO_BATCH_COLUMNS_QUOTED%>> \"{}\"",
+                log.display()
+            );
+            let (mut channel, _rx) = batch(
+                build::batch()
+                    .command(command)
+                    .split_by_effect()
+                    .effect_table("post", "Posts"),
+                dir.path(),
+                false,
+            );
+
+            send_to(
+                &mut channel,
+                1,
+                "post",
+                json!({ "id": 1, "createdAt": "x" }),
+            )
+            .unwrap();
+            channel.finish().unwrap();
+
+            assert_eq!(
+                fs::read_to_string(&log).unwrap(),
+                "post Posts createdAt,id \"Posts\" \"createdAt\",\"id\"\r\n"
+            );
+            assert!(kept_files(dir.path()).is_empty());
+            assert!(!dir.path().join("batches/db/00000001").exists());
+        }
+
+        #[test]
+        fn an_unsplit_cmd_command_gets_no_quoted_variables() {
+            let dir = TempDir::new().unwrap();
+            let log = dir.path().join("log");
+            let command = format!("echo %RNGO_BATCH_TABLE_QUOTED%>> \"{}\"", log.display());
+            let (mut channel, _rx) = batch(build::batch().command(command), dir.path(), false);
+
+            send(&mut channel, 1).unwrap();
+            channel.finish().unwrap();
+            assert_eq!(
+                fs::read_to_string(&log).unwrap(),
+                "%RNGO_BATCH_TABLE_QUOTED%\r\n"
+            );
+        }
+
+        #[test]
+        fn a_failed_cmd_command_keeps_its_file() {
+            let dir = TempDir::new().unwrap();
+            let (mut channel, rx) = batch(
+                build::batch().command("echo no such table 1>&2 & exit 3"),
+                dir.path(),
+                false,
+            );
+
+            send(&mut channel, 1).unwrap();
+            let error = channel.finish().unwrap_err();
+
+            assert_eq!(batches(dir.path()).len(), 1);
+            let message = error.to_string();
+            assert!(message.contains("no such table"), "{message}");
+            let (_, rows) = drain(&rx);
+            assert_eq!(rows[0]["exit_status"], 3);
         }
     }
 }
