@@ -6,8 +6,9 @@ use crate::proxy::channel::{
 };
 use crate::proxy::format::{Format, FormatBuilder};
 use crate::proxy::output::{ChannelOutput, OutputSender};
-use crate::{BatchTarget, BuildError, ChannelError, Level, ParseError, spec};
-use serde_json::Value;
+use crate::{BatchTarget, BuildError, ChannelError, Level, Metadata, ParseError, spec};
+use jiff::Timestamp;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -70,6 +71,8 @@ struct BatchFile {
     effect: Option<String>,
     columns: Vec<String>,
     inputs: usize,
+    first_input_id: u64,
+    last_input_id: u64,
 }
 
 /// A written batch file waiting for its command.
@@ -79,6 +82,8 @@ struct PendingFile {
     effect: Option<String>,
     columns: Vec<String>,
     inputs: usize,
+    first_input_id: u64,
+    last_input_id: u64,
 }
 
 impl Batch {
@@ -156,6 +161,8 @@ impl Batch {
             effect,
             columns,
             inputs: 0,
+            first_input_id: 0,
+            last_input_id: 0,
         });
         let index = open.files.len() - 1;
         if let Some((effect, _)) = &key {
@@ -187,6 +194,8 @@ impl Batch {
                 effect: file.effect,
                 columns: file.columns,
                 inputs: file.inputs,
+                first_input_id: file.first_input_id,
+                last_input_id: file.last_input_id,
             })
             .collect();
 
@@ -204,7 +213,7 @@ impl Batch {
         }
 
         for file in &files {
-            self.load(file)?;
+            self.load(number, file)?;
         }
 
         if self.split.is_some() {
@@ -219,8 +228,9 @@ impl Batch {
         Ok(())
     }
 
-    /// Runs the command on `file`, then deletes it.
-    fn load(&self, file: &PendingFile) -> Result<(), ChannelError> {
+    /// Runs the command on `file` of batch `number`, writes its `batch` metadata row, then
+    /// deletes it.
+    fn load(&self, number: u64, file: &PendingFile) -> Result<(), ChannelError> {
         let stdin = File::open(&file.path).map_err(|e| self.write_error(e))?;
         let mut command = super::shell(&self.command);
         command.env(BATCH_FILE_VAR, &file.path);
@@ -231,6 +241,7 @@ impl Batch {
                 .env(BATCH_TABLE_VAR, table)
                 .env(BATCH_COLUMNS_VAR, file.columns.join(","));
         }
+        let started_at = Timestamp::now();
         let mut child = command
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -243,6 +254,22 @@ impl Batch {
         let status = child.wait();
         super::join_readers(&mut readers);
         let status = status.map_err(|e| self.write_error(e))?;
+        self.outputs.metadata(
+            Metadata::new("batch")
+                .segment(&self.channel_key)
+                .data(json!({
+                    "channel": self.channel_key,
+                    "batch": number,
+                    "effect": file.effect,
+                    "table": table,
+                    "first_input_id": file.first_input_id,
+                    "last_input_id": file.last_input_id,
+                    "size": file.inputs,
+                    "started_at": started_at.as_millisecond(),
+                    "ended_at": Timestamp::now().as_millisecond(),
+                    "exit_status": status.code(),
+                })),
+        );
 
         if !status.success() {
             let error = ChannelError::batch(
@@ -305,6 +332,10 @@ impl Channel for Batch {
             .file
             .write_all(line.as_bytes())
             .and_then(|()| file.file.flush());
+        if file.inputs == 0 {
+            file.first_input_id = input.id;
+        }
+        file.last_input_id = input.id;
         file.inputs += 1;
         open.inputs += 1;
         let full = open.inputs >= self.size;
@@ -663,7 +694,7 @@ impl ChannelParser for BatchParser {
 mod tests {
     use super::*;
     use crate::build;
-    use crate::proxy::output::Output;
+    use crate::proxy::output::{LogRow, Output};
     use jiff::Timestamp;
     use serde_json::json;
     use std::sync::mpsc::{self, Receiver};
@@ -694,7 +725,7 @@ mod tests {
         builder: BatchBuilder,
         dir: &Path,
         realtime: bool,
-    ) -> (Box<dyn Channel>, Receiver<Output>) {
+    ) -> (Box<dyn Channel>, Receiver<LogRow>) {
         let (tx, rx) = mpsc::channel();
         let channel = Box::new(builder)
             .build(
@@ -804,9 +835,77 @@ mod tests {
         assert!(batches(dir.path()).is_empty());
         channel.flush().unwrap();
 
-        let output = rx.try_recv().unwrap();
-        assert_eq!(output.data, "loaded");
-        assert_eq!(output.input_id, None);
+        let (outputs, rows) = drain(&rx);
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].data, "loaded");
+        assert_eq!(outputs[0].input_id, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["size"], 2);
+    }
+
+    /// The outputs and the `data` of the `batch` metadata rows the channel sent, in order.
+    fn drain(rx: &Receiver<LogRow>) -> (Vec<Output>, Vec<Value>) {
+        let (mut outputs, mut rows) = (vec![], vec![]);
+        while let Ok(row) = rx.try_recv() {
+            match row {
+                LogRow::Output(output) => outputs.push(output),
+                LogRow::Metadata(metadata) => {
+                    assert_eq!(metadata.kind, "batch");
+                    assert_eq!(metadata.segment.as_deref(), Some("db"));
+                    rows.push(metadata.data.unwrap());
+                }
+            }
+        }
+        (outputs, rows)
+    }
+
+    #[test]
+    fn each_command_run_writes_a_batch_row() {
+        let dir = TempDir::new().unwrap();
+        let (mut channel, rx) = batch(
+            build::batch().command("cat > /dev/null").size(2),
+            dir.path(),
+            false,
+        );
+
+        for id in 1..=3 {
+            send(&mut channel, id).unwrap();
+        }
+        channel.finish().unwrap();
+
+        let (_, rows) = drain(&rx);
+        assert_eq!(rows.len(), 2);
+        let row = &rows[0];
+        assert_eq!(row["channel"], "db");
+        assert_eq!(row["batch"], 1);
+        assert_eq!(row["effect"], Value::Null);
+        assert_eq!(row["table"], Value::Null);
+        assert_eq!(row["first_input_id"], 1);
+        assert_eq!(row["last_input_id"], 2);
+        assert_eq!(row["size"], 2);
+        assert_eq!(row["exit_status"], 0);
+        assert!(row["started_at"].as_i64().unwrap() <= row["ended_at"].as_i64().unwrap());
+        assert_eq!(rows[1]["batch"], 2);
+        assert_eq!(rows[1]["first_input_id"], 3);
+        assert_eq!(rows[1]["last_input_id"], 3);
+    }
+
+    #[test]
+    fn a_batch_row_brackets_its_command_outputs() {
+        let dir = TempDir::new().unwrap();
+        let (mut channel, rx) = batch(
+            build::batch().command("cat > /dev/null; echo done"),
+            dir.path(),
+            false,
+        );
+
+        send(&mut channel, 1).unwrap();
+        channel.finish().unwrap();
+
+        let (outputs, rows) = drain(&rx);
+        let at = outputs[0].timestamp.as_millisecond();
+        assert!(rows[0]["started_at"].as_i64().unwrap() <= at);
+        assert!(at <= rows[0]["ended_at"].as_i64().unwrap());
     }
 
     #[test]
@@ -1197,7 +1296,7 @@ mod tests {
 
     /// A `batch` channel parsed from a spec where `signup` references `author` and itself and
     /// switches between two shapes, so the load order comes from `effect_references`.
-    fn signup_channel(dir: &Path, command: &str) -> Box<dyn Channel> {
+    fn signup_channel(dir: &Path, command: &str) -> (Box<dyn Channel>, Receiver<LogRow>) {
         let spec = crate::spec::from_value(json!({
             "effects": {
                 "author": { "generator": { "type": "constant", "value": 1 } },
@@ -1226,10 +1325,26 @@ mod tests {
         let builder = Batch::parser()
             .parse(&channel, &ChannelParseContext::new(&[], &spec))
             .unwrap();
-        let (tx, _rx) = mpsc::channel();
-        builder
+        let (tx, rx) = mpsc::channel();
+        let channel = builder
             .build(ChannelBuildContext::new("db", OutputSender::new("db", tx)).with_dir(Some(dir)))
-            .unwrap()
+            .unwrap();
+        (channel, rx)
+    }
+
+    /// Each batch row's batch number, effect, first and last input ids and exit status.
+    fn summaries(rows: &[Value]) -> Vec<(u64, &str, u64, u64, i64)> {
+        rows.iter()
+            .map(|row| {
+                (
+                    row["batch"].as_u64().unwrap(),
+                    row["effect"].as_str().unwrap(),
+                    row["first_input_id"].as_u64().unwrap(),
+                    row["last_input_id"].as_u64().unwrap(),
+                    row["exit_status"].as_i64().unwrap(),
+                )
+            })
+            .collect()
     }
 
     /// A loader that appends each row's `id` to `<dir>/loaded/<table>`, exiting non-zero if the
@@ -1309,8 +1424,31 @@ done
         fs::create_dir_all(&leftover).unwrap();
         fs::write(leftover.join("signup"), "kept\n").unwrap();
 
-        let mut channel = signup_channel(dir.path(), &checking_loader(dir.path(), None));
+        let (mut channel, rx) = signup_channel(dir.path(), &checking_loader(dir.path(), None));
         send_signups(&mut channel).unwrap();
+
+        let (_, rows) = drain(&rx);
+        assert_eq!(
+            summaries(&rows),
+            [
+                (1, "author", 1, 3, 0),
+                (1, "signup", 2, 2, 0),
+                (1, "signup", 4, 4, 0),
+                (1, "signup", 5, 5, 0),
+                (3, "author", 9, 9, 0),
+                (3, "signup", 6, 6, 0),
+                (3, "signup", 7, 7, 0),
+                (3, "signup", 8, 8, 0),
+                (3, "signup", 10, 10, 0),
+                (4, "signup", 11, 11, 0),
+            ]
+        );
+        assert!(rows.iter().all(|row| row["table"]
+            == match row["effect"].as_str() {
+                Some("author") => "author",
+                _ => "signups",
+            }));
+        assert_eq!(rows[0]["size"], 2);
 
         assert_eq!(loaded(dir.path(), "author"), [1, 3, 9]);
         assert_eq!(loaded(dir.path(), "signups"), [2, 4, 5, 6, 7, 8, 10, 11]);
@@ -1324,8 +1462,16 @@ done
     #[test]
     fn a_split_batch_failing_midway_keeps_the_failed_file_and_those_after_it() {
         let dir = TempDir::new().unwrap();
-        let mut channel = signup_channel(dir.path(), &checking_loader(dir.path(), Some(8)));
+        let (mut channel, rx) = signup_channel(dir.path(), &checking_loader(dir.path(), Some(8)));
         let error = send_signups(&mut channel).unwrap_err();
+
+        let (_, rows) = drain(&rx);
+        let summaries = summaries(&rows);
+        assert_eq!(summaries.len(), 8, "{summaries:?}");
+        assert_eq!(summaries[6], (2, "signup", 7, 7, 0));
+        let (batch, effect, first, last, status) = summaries[7];
+        assert_eq!((batch, effect, first, last), (2, "signup", 8, 8));
+        assert_ne!(status, 0);
 
         assert_eq!(loaded(dir.path(), "author"), [1, 3, 9]);
         assert_eq!(loaded(dir.path(), "signups"), [2, 4, 5, 6, 7]);
