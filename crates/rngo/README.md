@@ -158,13 +158,18 @@ and runs the command once per file, with three more variables:
 - `RNGO_BATCH_TABLE`: the effect's `metadata.table` in a spec (`effect_table` in Rust), else the
   effect key.
 - `RNGO_BATCH_COLUMNS`: the file's columns, comma-separated and unquoted.
+- `RNGO_BATCH_TABLE_QUOTED` and `RNGO_BATCH_COLUMNS_QUOTED`: the same table and columns, each
+  name in double quotes with any `"` in it doubled (`"Posts"`, `"id","createdAt"`).
 
 ```text
-psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "\copy $RNGO_BATCH_TABLE ($RNGO_BATCH_COLUMNS) FROM '$RNGO_BATCH_FILE' WITH (FORMAT csv)"
+psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "\copy $RNGO_BATCH_TABLE_QUOTED ($RNGO_BATCH_COLUMNS_QUOTED) FROM '$RNGO_BATCH_FILE' WITH (FORMAT csv)"
 ```
 
 On Neon, use the direct (non-pooled) connection string for bulk loads. Postgres folds unquoted
-names to lowercase, so for mixed-case tables or columns quote them in the command yourself.
+names to lowercase, so use the quoted variables for mixed-case tables or columns. Double quotes
+also quote names in SQLite and DuckDB; MySQL uses backticks by default, so build its names from
+the unquoted variables. On Windows the command runs under `cmd`, which can't nest the quoted
+values inside a double-quoted argument such as `psql -c "..."`: read them from a script instead.
 
 Files load parents first: an effect's files load after those of every effect it references
 through a `reference` generator or an effect trigger, so foreign keys hold (in Rust, or for
