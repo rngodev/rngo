@@ -837,6 +837,7 @@ mod tests {
         assert_eq!(read.data.trim(), "3");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_send_still_logs_the_rows_and_outputs_its_channel_sent() {
         let dir = tempfile::TempDir::new().unwrap();
