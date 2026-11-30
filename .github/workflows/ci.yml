@@ -72,6 +72,80 @@ jobs:
       - name: Check example specs
         run: just check-examples
 
+  # Linux only: service containers need a Linux runner, and the example's commands are `sh`.
+  cms:
+    name: cms example
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: cms
+          POSTGRES_USER: cms
+          POSTGRES_PASSWORD: cms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cms -d cms"
+          --health-interval 1s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DATABASE_URL: postgres://cms:cms@localhost:5432/cms
+      API_BASE_URL: http://localhost:3000
+    defaults:
+      run:
+        working-directory: examples/cms
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            examples/cms -> target
+
+      - name: Build
+        run: |
+          cargo build --manifest-path ../../Cargo.toml -p rngo-cli
+          cargo build
+
+      - name: Start the API
+        run: |
+          mkdir -p logs
+          nohup ./target/debug/cms > logs/api.out 2>&1 &
+          curl -sS -o /dev/null --retry 60 --retry-connrefused --retry-delay 1 "$API_BASE_URL/authors"
+
+      - name: Run the spec
+        run: ../../target/debug/rngo eval
+
+      - name: Check the loaded rows
+        run: |
+          log=.rngo/evals/last/log.sqlite
+          for pair in authors:create-author posts:create-post; do
+            table=${pair%%:*}
+            effect=${pair#*:}
+            loaded=$(psql -X -At "$DATABASE_URL" -c "select count(*) from $table")
+            sent=$(sqlite3 -batch -noheader -list "$log" "select count(*) from inputs where effect = '$effect'")
+            echo "$table: $loaded rows, $sent inputs"
+            if [ "$loaded" -eq 0 ] || [ "$loaded" -ne "$sent" ]; then
+              exit 1
+            fi
+          done
+
+      - name: Upload the run
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cms-run
+          path: |
+            examples/cms/.rngo/evals/
+            examples/cms/logs/
+
   semver:
     name: semver
     runs-on: ubuntu-latest
