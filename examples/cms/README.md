@@ -24,7 +24,9 @@ This generates ~365 authors and ~1000 posts over the past year and bulk-loads th
 
 The `db` channel (`.rngo/channels/db.yml`) is a `batch` channel with the `csv` format and `split: effect`: it writes one CSV file per table and loads each with `psql`'s `\copy`, authors before posts, since posts reference them. The files wait under `.rngo/evals/<run>/batches/db/` and are deleted once loaded. If a load fails, the run stops and keeps the failed file and the ones after it, so you can inspect them.
 
-It will also generate a handful of API requests against the `GET /posts/slug/:slug` endpoint.
+It will also generate a handful of API requests against the `GET /posts/slug/:slug` endpoint. The `api` channel calls `curl -f`, so a request for a post that isn't in the database yet (a 404) is an error, and `no-errors` fails. The `db` channel loads any pending posts before each request, so they should always be found.
+
+CI runs this example the same way on every PR: it starts Postgres and the API, runs the spec, and checks that the `authors` and `posts` row counts match the inputs in the run's log.
 
 The API logs to stdout and, as structured JSON, to `logs/app.log`. The `app-log` channel defined at `.rngo/channels/log.yml` has no effects writing to it, so it's a pure output source: it tails that file for the duration of the run, recording each log line as an output with no particular effect.
 

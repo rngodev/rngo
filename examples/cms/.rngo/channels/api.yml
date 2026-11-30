@@ -1,4 +1,4 @@
 type: exec
 format:
   type: template
-  template: curl -sS -X {{data.method}} $API_BASE_URL{{data.path}}
+  template: curl -fsS -X {{data.method}} $API_BASE_URL{{data.path}}
