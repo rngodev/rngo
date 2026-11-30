@@ -20,6 +20,11 @@ Each release has a section named after its version. Changes that break existing 
 - When a channel fails mid-run, `rngo eval` still finishes the other channels and commits the log before reporting the error.
 - **Breaking (Rust API):** `Channel::finish` returns `Result<(), ChannelError>` and `Proxy::finish` returns `Result<(), ProxyError>`, so a channel can report a failure while finishing. `Proxy::finish` finishes every channel before returning the first error. To migrate, a custom channel that overrides `finish` returns `Ok(())`. Callers of `Proxy::finish` that use `?` into `Box<dyn Error>` need no change; code that matched on its `LogError` matches `ProxyError::Log` instead.
 
+### Fixed
+
+- On Windows, `rngo eval` no longer needs administrator rights or Developer Mode: when it can't create the `.rngo/evals/last` symlink, it creates a directory junction instead.
+- If `.rngo/evals/last` can't be updated, `rngo eval` prints a warning and runs anyway instead of failing.
+
 ## 0.41.0 - 2026-11-23
 
 ### Added

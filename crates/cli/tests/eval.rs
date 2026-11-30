@@ -621,6 +621,33 @@ fn path_to_project_dir_uses_the_rngo_dir_inside() {
 }
 
 #[test]
+fn a_last_link_that_cant_be_replaced_doesnt_stop_the_run() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let output = base.join("output.txt");
+
+    let last = base.join(".rngo/evals/last");
+    fs::create_dir_all(&last).unwrap();
+    fs::write(last.join("keep.txt"), "kept").unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &ping_spec(&append_stdin_to(&output)),
+    );
+
+    assert!(eval(Some(base), EvalOptions::default()).unwrap());
+
+    assert!(lines(&output) > 0);
+    assert_eq!(fs::read_to_string(last.join("keep.txt")).unwrap(), "kept");
+    let runs: Vec<_> = fs::read_dir(base.join(".rngo/evals"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path != &last)
+        .collect();
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].join("log.sqlite").exists());
+}
+
+#[test]
 fn path_to_dir_without_rngo_dir_is_an_error() {
     let tmp = TempDir::new().unwrap();
 

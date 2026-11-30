@@ -323,7 +323,9 @@ fn prepare_eval_dir(
             serde_json::to_string_pretty(rewritten)?,
         )?;
     }
-    update_last_symlink(rngo_dir, &eval_dir)?;
+    if let Err(error) = update_last_link(rngo_dir, &eval_dir) {
+        eprintln!("warning: couldn't update .rngo/evals/last: {error}");
+    }
     Ok(eval_dir)
 }
 
@@ -334,16 +336,67 @@ fn new_eval_dir(rngo_dir: &Path) -> Result<PathBuf, Box<dyn Error>> {
     Ok(evals_dir.join(id.to_string()))
 }
 
-fn update_last_symlink(rngo_dir: &Path, eval_dir: &Path) -> Result<(), Box<dyn Error>> {
+/// Points `evals/last` at `eval_dir`, replacing any earlier link.
+fn update_last_link(rngo_dir: &Path, eval_dir: &Path) -> Result<(), Box<dyn Error>> {
     let link = rngo_dir.join("evals/last");
     if link.exists() || link.is_symlink() {
-        // A directory symlink on Windows is removed with `remove_dir`, not `remove_file`.
         fs::remove_file(&link).or_else(|_| fs::remove_dir(&link))?;
     }
     let target = eval_dir.strip_prefix(rngo_dir.join("evals"))?;
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, &link)?;
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(target, &link)?;
+    link_dir(target, eval_dir, &link)?;
     Ok(())
+}
+
+/// Creates `link` as a symlink to `target`, relative to the link's directory.
+#[cfg(unix)]
+fn link_dir(target: &Path, _eval_dir: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Creates `link` as a symlink to `target`, relative to the link's directory, or, when the user
+/// can't create symlinks, as a junction to `eval_dir`.
+#[cfg(windows)]
+fn link_dir(target: &Path, eval_dir: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::windows::fs::symlink_dir(target, link).or_else(|_| create_junction(eval_dir, link))
+}
+
+/// Links `link` to `eval_dir` with a directory junction, which, unlike a symlink, Windows lets
+/// any user create.
+#[cfg(windows)]
+fn create_junction(eval_dir: &Path, link: &Path) -> std::io::Result<()> {
+    junction::create(std::path::absolute(eval_dir)?, link)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn eval_dir_with_spec(rngo_dir: &Path, name: &str) -> PathBuf {
+        let eval_dir = rngo_dir.join("evals").join(name);
+        fs::create_dir_all(&eval_dir).unwrap();
+        fs::write(eval_dir.join("spec.json"), name).unwrap();
+        eval_dir
+    }
+
+    #[test]
+    fn a_junction_leads_to_the_run_and_is_replaced_by_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let rngo_dir = dir.path();
+        let link = rngo_dir.join("evals/last");
+
+        let first = eval_dir_with_spec(rngo_dir, "first");
+        create_junction(&first, &link).unwrap();
+        assert_eq!(fs::read_to_string(link.join("spec.json")).unwrap(), "first");
+
+        let second = eval_dir_with_spec(rngo_dir, "second");
+        update_last_link(rngo_dir, &second).unwrap();
+        assert_eq!(
+            fs::read_to_string(link.join("spec.json")).unwrap(),
+            "second"
+        );
+        assert_eq!(
+            fs::read_to_string(first.join("spec.json")).unwrap(),
+            "first"
+        );
+    }
 }
