@@ -4,6 +4,8 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+## 0.42.0 - 2026-11-30
+
 ### Added
 
 - A `batch` channel (`type: batch`, `build::batch()`) for loading many backdated inputs at once. It appends inputs to numbered files in the run's `batches/<channel>/` directory and runs its `command` once per file, every `size` inputs (10,000 by default) and once more when the run finishes, including after Ctrl-C. The command gets the file's path in `RNGO_BATCH_FILE` and its contents on stdin. A file is deleted once its command succeeds; a command that exits non-zero fails the run, and its file is kept. A partial batch is also sent before the run sends an input to another channel and before a `--realtime` wait, so an input on another channel (such as an API call) finds the rows it depends on already loaded.

@@ -1616,7 +1616,7 @@ dependencies = [
 
 [[package]]
 name = "rngo"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "cel",
  "criterion",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "rngo-cli"
-version = "0.41.0"
+version = "0.42.0"
 dependencies = [
  "clap",
  "console",
