@@ -520,6 +520,75 @@ fn collect_references(
 
 /// Builds a `batch` channel, which appends inputs to a file and loads each full file with its
 /// command.
+///
+/// `stream` sends each statement on its own, so each one is a round trip and a commit. To load
+/// many backdated inputs, use `batch` instead: it appends inputs to numbered files under the
+/// proxy's [`dir`](crate::ProxyBuilder::dir) (a temporary directory if unset) and runs its
+/// [`command`](Self::command) once per file (every [`size`](Self::size) inputs, 10,000 by
+/// default, and once more at [`finish`](crate::Proxy::finish)), with the file's path in
+/// `RNGO_BATCH_FILE` and its contents on stdin. It also loads a partial batch before the proxy
+/// sends an input to another channel or waits in realtime, so an input on another channel (such
+/// as an API call reading a row) finds what it depends on; a spec that switches channels often
+/// therefore loads small batches. A command that exits non-zero fails the run, and its file is
+/// kept. With `psql`, `-1` makes each batch one transaction, and `ON_ERROR_STOP` is needed for it
+/// to fail at all: without it, `psql` exits 0 after a failed statement and the batch rolls back
+/// silently.
+///
+/// ```text
+/// psql -X -q -1 -v ON_ERROR_STOP=1 -f "$RNGO_BATCH_FILE" "$DATABASE_URL"
+/// ```
+///
+/// # Bulk loading
+///
+/// Even batched, `INSERT`s cost one round trip per row. Bulk loaders such as Postgres `COPY`,
+/// MySQL `LOAD DATA LOCAL INFILE`, SQLite `.import` and DuckDB `read_csv` read a whole file at
+/// once, but expect one CSV file per table. For them, use
+/// [`csv_format`](crate::build::csv_format) and [`split_by_effect`](Self::split_by_effect). Each
+/// batch then writes one file per effect and column list ([`size`](Self::size) still counts the
+/// whole batch) and runs the command once per file, with more variables:
+///
+/// - `RNGO_BATCH_EFFECT`: the effect key.
+/// - `RNGO_BATCH_TABLE`: the effect's `metadata.table` in a spec
+///   ([`effect_table`](Self::effect_table) in Rust), else the effect key.
+/// - `RNGO_BATCH_COLUMNS`: the file's columns, comma-separated and unquoted.
+/// - `RNGO_BATCH_TABLE_QUOTED` and `RNGO_BATCH_COLUMNS_QUOTED`: the same table and columns, each
+///   name in double quotes with any `"` in it doubled (`"Posts"`, `"id","createdAt"`).
+///
+/// ```text
+/// psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "\copy $RNGO_BATCH_TABLE_QUOTED ($RNGO_BATCH_COLUMNS_QUOTED) FROM pstdin WITH (FORMAT csv)"
+/// ```
+///
+/// `FROM pstdin` reads the file from `psql`'s stdin, so the command needs no path; use
+/// `RNGO_BATCH_FILE` for loaders that only read files, such as SQLite `.import` and DuckDB
+/// `read_csv`. On Neon, use the direct (non-pooled) connection string for bulk loads.
+///
+/// # Quoting
+///
+/// Postgres folds unquoted names to lowercase, so use the quoted variables for mixed-case tables
+/// or columns. Quoted names are case-sensitive: `metadata.table` and the keys of the effect's
+/// data must then match the database's names exactly (`authors`, not `AUTHORS`). Double quotes
+/// also quote names in SQLite and DuckDB; MySQL uses backticks by default, so build its names
+/// from the unquoted variables. On Windows the command runs under `cmd`, which can't nest the
+/// quoted names inside a double-quoted argument such as `psql -c "..."`: read them from a script
+/// instead.
+///
+/// # Load order
+///
+/// Files load parents first: an effect's files load after those of every effect it references
+/// through a `reference` generator or an effect trigger, so foreign keys hold (in Rust, or for
+/// references a custom Rust generator makes, declare them with
+/// [`load_after`](Self::load_after)). An effect that references itself loads its rows in input
+/// order: when its column list changes, it starts a new file instead of going back to an earlier
+/// one. Each file means one command run, so keep an effect's columns the same on every row:
+/// rather than a top-level `select` between objects of different shapes, use one object whose
+/// optional fields are `null` (a `select` between a `null` constant and a value), which loads as
+/// `NULL`.
+///
+/// A batch split by effect isn't one transaction: if a file fails, the run stops with an error
+/// naming its effect and table, files already loaded stay loaded and are deleted, and the failed
+/// file and those after it are kept. For effects that reference each other in a cycle, make the
+/// foreign keys `DEFERRABLE INITIALLY DEFERRED` and load the cycle's files in one transaction
+/// yourself, or drop the constraints for the load.
 #[derive(Default)]
 pub struct BatchBuilder {
     command: Option<String>,
@@ -553,15 +622,15 @@ impl BatchBuilder {
     /// Writes one file per effect and column list instead of one per batch, and runs the command
     /// once per file, parents first, with `RNGO_BATCH_EFFECT`, `RNGO_BATCH_TABLE` and
     /// `RNGO_BATCH_COLUMNS` (comma-separated) set, plus `RNGO_BATCH_TABLE_QUOTED` and
-    /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted for SQL.
+    /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted for SQL. See
+    /// [Bulk loading](Self#bulk-loading) and [Load order](Self#load-order).
     pub fn split_by_effect(mut self) -> Self {
         self.split = true;
         self
     }
 
     /// Sets `RNGO_BATCH_TABLE` (and `RNGO_BATCH_TABLE_QUOTED`) to `table` for `effect`'s files
-    /// instead of the effect key. Only
-    /// used with [`split_by_effect`](Self::split_by_effect).
+    /// instead of the effect key. Only used with [`split_by_effect`](Self::split_by_effect).
     pub fn effect_table(mut self, effect: impl Into<String>, table: impl Into<String>) -> Self {
         self.tables.insert(effect.into(), table.into());
         self

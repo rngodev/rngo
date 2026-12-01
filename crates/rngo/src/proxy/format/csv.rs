@@ -21,6 +21,11 @@ impl CsvFormat {
 
 /// Builds the `csv` format, which renders an input's `data` object as one CSV row with no header,
 /// one field per key in key order.
+///
+/// `null` is an empty field, strings are always quoted, and arrays and objects are quoted JSON.
+/// Data that isn't an object is a format failure, reported as an error output. Pair it with a
+/// [`batch`](crate::build::batch) channel split by effect to feed bulk loaders such as Postgres
+/// `COPY`; see [`BatchBuilder`](crate::build::BatchBuilder#bulk-loading).
 #[derive(Debug, Default)]
 pub struct CsvFormatBuilder {
     _private: (),
