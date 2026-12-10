@@ -55,15 +55,11 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
     let effective = stdout_spec.as_ref().unwrap_or(patched);
     let rewritten = stdout_spec.as_ref().or(scenario_spec.as_ref());
 
-    let mut simulation_builder = dialect.parse_simulation(patched)?;
+    let simulation_builder = dialect.parse_simulation(patched)?;
 
     let mut proxy_builder = dialect.parse_proxy(effective)?;
 
     let audit_builder = dialect.parse_audit(&spec)?;
-
-    if let Some(limit) = limit {
-        simulation_builder = simulation_builder.limit(limit);
-    }
 
     if dry_run {
         simulation_builder
@@ -101,6 +97,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         .build()?;
 
     let mut failure: Option<Box<dyn Error>> = None;
+    let mut sent: u64 = 0;
 
     for item in simulation {
         match item {
@@ -108,6 +105,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
                 if let Err(error) = proxy.send(&input) {
                     failure = Some(error.into());
                 }
+                sent += 1;
             }
             Ok(Step::Skipped(skipped)) => writer.push_metadata(skipped.into())?,
             Ok(_) => {}
@@ -120,7 +118,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         {
             failure.get_or_insert(error.into());
         }
-        if failure.is_some() || stop.is_stopped() {
+        if failure.is_some() || stop.is_stopped() || limit.is_some_and(|limit| sent >= limit) {
             break;
         }
     }

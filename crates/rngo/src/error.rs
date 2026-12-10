@@ -367,7 +367,7 @@ pub enum SimulationKey {
     End,
     /// The log the simulation reads earlier inputs from.
     LogReader,
-    /// The simulation's or a prototype's `limit`.
+    /// A prototype's `limit`.
     Limit,
 }
 

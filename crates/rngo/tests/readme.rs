@@ -1,4 +1,4 @@
-use rngo::{Dialect, SimpleLog, SqliteLog, Step};
+use rngo::{Dialect, SimpleLog, SqliteLog};
 use serde_json::{Value, json};
 
 fn readme_spec() -> Value {
@@ -44,10 +44,9 @@ fn readme_spec_runs_and_passes_audit() {
     let dir = tempfile::tempdir().unwrap();
     let log = std::sync::Arc::new(SqliteLog::in_dir(dir.path()).unwrap());
 
-    let mut simulation = dialect
+    let simulation = dialect
         .parse_simulation(&spec)
         .unwrap()
-        .limit(200)
         .log_reader(log.clone())
         .build()
         .unwrap();
@@ -66,10 +65,11 @@ fn readme_spec_runs_and_passes_audit() {
         .build()
         .unwrap();
 
-    for step in &mut simulation {
-        if let Step::Input(input) = step.unwrap() {
-            proxy.send(&input).unwrap();
-        }
+    for input in simulation
+        .filter_map(|step| step.unwrap().into_input())
+        .take(200)
+    {
+        proxy.send(&input).unwrap();
     }
 
     proxy.finish().unwrap();

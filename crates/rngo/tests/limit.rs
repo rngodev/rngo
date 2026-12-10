@@ -58,44 +58,6 @@ fn dependent_effect_stops_after_upstream_limit() {
 }
 
 #[test]
-fn run_limit_lower_than_effect_limit_wins() {
-    let mut simulation_builder = Simulation::builder();
-    simulation_builder = simulation_builder.effect("ping", |e| {
-        e.trigger_hertz(1.0)
-            .limit(10)
-            .generator(constant().value(1))
-    });
-
-    let inputs: Vec<_> = simulation_builder
-        .limit(4)
-        .log_reader(std::sync::Arc::new(rngo::SimpleLog::new()))
-        .build()
-        .unwrap()
-        .filter_map(|step| step.unwrap().into_input())
-        .collect();
-
-    assert_eq!(inputs.len(), 4);
-}
-
-#[test]
-fn effect_limit_lower_than_run_limit_wins() {
-    let mut simulation_builder = Simulation::builder();
-    simulation_builder = simulation_builder.effect("ping", |e| {
-        e.trigger_hertz(1.0).limit(4).generator(constant().value(1))
-    });
-
-    let inputs: Vec<_> = simulation_builder
-        .limit(10)
-        .log_reader(std::sync::Arc::new(rngo::SimpleLog::new()))
-        .build()
-        .unwrap()
-        .filter_map(|step| step.unwrap().into_input())
-        .collect();
-
-    assert_eq!(inputs.len(), 4);
-}
-
-#[test]
 fn spec_limit_is_applied() {
     let value = serde_json::json!({
         "seed": 1,
@@ -190,24 +152,6 @@ fn zero_prototype_limit_is_a_build_error() {
         }
     ));
     assert!(errors[0].message().contains("capped"), "{}", errors[0]);
-}
-
-#[test]
-fn zero_simulation_limit_is_a_build_error() {
-    let errors = Simulation::builder()
-        .effect("ping", |e| e.generator(constant().value(1)))
-        .limit(0)
-        .standalone()
-        .unwrap_err();
-
-    assert_eq!(errors.len(), 1);
-    assert!(matches!(
-        errors[0],
-        BuildError::Simulation {
-            key: rngo::SimulationKey::Limit,
-            ..
-        }
-    ));
 }
 
 fn spec_inputs(value: serde_json::Value, scenario: Option<&str>) -> Vec<Input> {

@@ -1181,6 +1181,126 @@ fn limit_caps_total_effects_produced() {
     );
 }
 
+fn eval_with_limit(base: &Path, spec: serde_json::Value, limit: u64) {
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(base.join(".rngo/spec.yml"), &spec);
+    eval(
+        Some(base),
+        EvalOptions {
+            limit: Some(limit),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+fn limited_inputs(base: &Path) -> Vec<(String, i64, String)> {
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT effect, timestamp, data FROM inputs ORDER BY id")
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn limited_ping_spec(effect_limit: u64) -> serde_json::Value {
+    json!({
+        "seed": 1,
+        "start": "2024-01-01",
+        "end": "2024-02-01",
+        "effects": {
+            "ping": {
+                "trigger": "hz(1, hour)",
+                "limit": effect_limit,
+                "generator": { "type": "number", "minimum": 0, "maximum": 1000 }
+            }
+        }
+    })
+}
+
+#[test]
+fn limit_lower_than_an_effect_limit_wins() {
+    let tmp = TempDir::new().unwrap();
+    eval_with_limit(tmp.path(), limited_ping_spec(10), 4);
+
+    assert_eq!(limited_inputs(tmp.path()).len(), 4);
+}
+
+#[test]
+fn effect_limit_lower_than_the_limit_wins() {
+    let tmp = TempDir::new().unwrap();
+    eval_with_limit(tmp.path(), limited_ping_spec(4), 10);
+
+    assert_eq!(limited_inputs(tmp.path()).len(), 4);
+}
+
+#[test]
+fn skipped_attempts_do_not_count_toward_the_limit() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    eval_with_limit(
+        base,
+        json!({
+            "seed": 1,
+            "start": "2024-01-01",
+            "end": "2024-02-01",
+            "effects": {
+                "user": {
+                    "start": "2024-01-02",
+                    "trigger": "hz(1, day)",
+                    "generator": { "type": "constant", "value": "u" }
+                },
+                "post": {
+                    "trigger": "hz(1, hour)",
+                    "generator": { "type": "reference", "effect": "user" }
+                }
+            }
+        }),
+        3,
+    );
+
+    let inputs = limited_inputs(base);
+    assert_eq!(
+        inputs.len(),
+        3,
+        "skipped attempts should not use up the limit"
+    );
+    let last_input = inputs.last().unwrap().1;
+
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT timestamp FROM metadata WHERE type = 'skipped'")
+        .unwrap();
+    let skipped: Vec<i64> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(
+        !skipped.is_empty(),
+        "posts before the first user should be skipped"
+    );
+    assert!(
+        skipped.iter().all(|&timestamp| timestamp <= last_input),
+        "nothing should be attempted after the last input the limit allows"
+    );
+}
+
+#[test]
+fn the_same_seed_gives_the_same_limited_inputs() {
+    let first = TempDir::new().unwrap();
+    let second = TempDir::new().unwrap();
+    eval_with_limit(first.path(), limited_ping_spec(100), 5);
+    eval_with_limit(second.path(), limited_ping_spec(100), 5);
+
+    let inputs = limited_inputs(first.path());
+    assert_eq!(inputs.len(), 5);
+    assert_eq!(inputs, limited_inputs(second.path()));
+}
+
 #[test]
 fn signals_can_read_simulation_timing() {
     let tmp = TempDir::new().unwrap();

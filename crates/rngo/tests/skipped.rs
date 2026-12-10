@@ -77,8 +77,7 @@ fn object_with_a_skipped_property_is_itself_skipped() {
         )
     });
 
-    // `.limit` only counts real inputs, so an effect that always skips runs until the simulation's
-    // time window ends; keep the window short.
+    // An effect that always skips runs until the simulation's time window ends; keep the window short.
     let simulation = simulation_builder.standalone().unwrap();
 
     let events: Vec<_> = simulation
