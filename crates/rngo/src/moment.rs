@@ -188,9 +188,12 @@ mod tests {
         ));
 
         // arithmetic with durations works naturally since they are timestamps
+        let before = Timestamp::now().as_second();
         let moment = parser.parse("field", "prototype.end + days(20)").unwrap();
+        let after = Timestamp::now().as_second();
+        let target = end_dt.as_second() + 20 * 86_400;
         assert!(
-            matches!(moment, Moment::Relative(d) if d.as_secs() == end_dt.as_second() + 20 * 86_400 - Timestamp::now().as_second())
+            matches!(moment, Moment::Relative(d) if (target - after..=target - before).contains(&d.as_secs()))
         );
 
         // timestamp methods work on prototype bounds
