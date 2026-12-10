@@ -7,6 +7,7 @@ Each release has a section named after its version. Changes that break existing 
 ### Changed
 
 - An effect with an `end` and a `limit` but no `trigger` (each from the effect, its prototype or a scenario) now spreads exactly `limit` inputs across its whole window, each at a random time in its own equal slice of it, instead of firing once a day and bunching its inputs at the start. Specs relying on the old behavior can set `trigger: hz(1, day)` to keep it. The window must be at least `limit` milliseconds long, else the effect is an error at `effects.<key>.limit`. An attempt whose generator skips isn't retried, so such an effect then produces fewer than `limit` inputs. Effects with a `trigger`, or with no `end` or no `limit`, are unchanged.
+- **Breaking (Rust API):** `SimulationBuilder::limit`, the run-wide input limit, is removed; `rngo eval --limit` now enforces the cap itself and behaves as before. Effect and prototype `limit`s are unchanged. To migrate, stop iterating the simulation after the Nth `Step::Input`, e.g. `simulation.filter_map(|step| step.unwrap().into_input()).take(n)`; skipped attempts then don't count, as before.
 
 ## 0.42.0 - 2026-11-30
 

@@ -65,16 +65,18 @@ fn spec(cursor: &str) -> Value {
     })
 }
 
-fn builder(spec: &Value, limit: u64) -> SimulationBuilder {
+fn builder(spec: &Value) -> SimulationBuilder {
     Dialect::primitive()
         .parse_simulation(&rngo::spec::from_value(spec.clone()).unwrap())
         .unwrap()
-        .limit(limit)
 }
 
-fn drain(simulation: Simulation, log: &impl LogWriter) -> usize {
+fn drain(simulation: Simulation, log: &impl LogWriter, limit: u64) -> usize {
     let mut count = 0;
-    for input in simulation.filter_map(|step| step.unwrap().into_input()) {
+    for input in simulation
+        .filter_map(|step| step.unwrap().into_input())
+        .take(limit as usize)
+    {
         log.push_input(input).unwrap();
         count += 1;
     }
@@ -92,13 +94,10 @@ fn bench_spec(c: &mut Criterion, name: &str, spec: Value, sizes: &[u64]) {
             b.iter_batched(
                 || {
                     let log = std::sync::Arc::new(SimpleLog::new());
-                    let simulation = builder(&spec, size)
-                        .log_reader(log.clone())
-                        .build()
-                        .unwrap();
+                    let simulation = builder(&spec).log_reader(log.clone()).build().unwrap();
                     (log, simulation)
                 },
-                |(log, simulation)| drain(simulation, log.as_ref()),
+                |(log, simulation)| drain(simulation, log.as_ref(), size),
                 BatchSize::PerIteration,
             );
         });
@@ -108,14 +107,11 @@ fn bench_spec(c: &mut Criterion, name: &str, spec: Value, sizes: &[u64]) {
                 || {
                     let tmp = TempDir::new().unwrap();
                     let log = std::sync::Arc::new(SqliteLog::in_dir(tmp.path()).unwrap());
-                    let simulation = builder(&spec, size)
-                        .log_reader(log.clone())
-                        .build()
-                        .unwrap();
+                    let simulation = builder(&spec).log_reader(log.clone()).build().unwrap();
                     (tmp, log, simulation)
                 },
                 |(tmp, log, simulation)| {
-                    let count = drain(simulation, log.as_ref());
+                    let count = drain(simulation, log.as_ref(), size);
                     log.commit().unwrap();
                     (tmp, log, count)
                 },

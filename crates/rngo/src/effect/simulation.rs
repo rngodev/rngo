@@ -12,8 +12,6 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub struct Simulation {
     effects: Vec<Effect>,
-    limit: Option<u64>,
-    emitted: u64,
 }
 
 impl Simulation {
@@ -27,18 +25,10 @@ impl Iterator for Simulation {
     type Item = Result<Step, SimulationError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.limit.is_some_and(|limit| self.emitted >= limit) {
-            return None;
-        }
-
         self.effects
             .sort_unstable_by_key(|e| e.next_offset().unwrap_or(i64::MAX));
 
-        let item = self.effects.first_mut()?.next()?;
-        if let Ok(Step::Input(_)) = item {
-            self.emitted += 1;
-        }
-        Some(item)
+        self.effects.first_mut()?.next()
     }
 }
 
@@ -76,7 +66,6 @@ pub struct SimulationBuilder {
     now: Option<Timestamp>,
     default_prototype: PrototypeBuilder,
     prototypes: IndexMap<String, PrototypeBuilder>,
-    limit: Option<u64>,
 }
 
 impl SimulationBuilder {
@@ -90,7 +79,6 @@ impl SimulationBuilder {
                 .start(Moment::Relative(SignedDuration::from_hours(24 * -30)))
                 .end(Moment::Relative(SignedDuration::ZERO)),
             prototypes: IndexMap::new(),
-            limit: None,
         }
     }
 
@@ -137,12 +125,6 @@ impl SimulationBuilder {
         self
     }
 
-    /// The most inputs the whole simulation produces; skipped attempts don't count. Must be at least 1.
-    pub fn limit(mut self, limit: u64) -> Self {
-        self.limit = Some(limit);
-        self
-    }
-
     /// Adds an effect; `f` configures its builder.
     pub fn effect(
         mut self,
@@ -162,13 +144,6 @@ impl SimulationBuilder {
 
     pub fn build(self) -> Result<Simulation, BuildErrors> {
         let mut errors = vec![];
-
-        if self.limit == Some(0) {
-            errors.push(BuildError::simulation(
-                SimulationKey::Limit,
-                "limit must be at least 1",
-            ));
-        }
 
         let Some(log_reader) = self.log_reader else {
             errors.push(BuildError::simulation(
@@ -244,11 +219,7 @@ impl SimulationBuilder {
         }
 
         if errors.is_empty() {
-            Ok(Simulation {
-                effects,
-                limit: self.limit,
-                emitted: 0,
-            })
+            Ok(Simulation { effects })
         } else {
             Err(errors.into())
         }
@@ -299,34 +270,6 @@ mod tests {
         ) -> Result<Box<dyn Generator>, BuildErrors> {
             Ok(Box::new(AlternatingGenerator::default()))
         }
-    }
-
-    #[test]
-    fn limit_counts_only_inputs() {
-        let mut simulation_builder =
-            super::Simulation::builder().log_reader(std::sync::Arc::new(crate::SimpleLog::new()));
-
-        simulation_builder = simulation_builder.effect("alternating", |e| {
-            e.trigger_hertz(1000.0)
-                .generator(AlternatingGeneratorBuilder)
-        });
-
-        let items: Vec<_> = simulation_builder.limit(5).build().unwrap().collect();
-
-        assert_eq!(
-            items
-                .iter()
-                .filter(|item| matches!(item, Ok(super::Step::Input(_))))
-                .count(),
-            5,
-            "limit should cap real inputs"
-        );
-        assert!(
-            items
-                .iter()
-                .any(|item| matches!(item, Ok(super::Step::Skipped(_)))),
-            "skipped attempts should not count toward the cap"
-        );
     }
 
     #[test]

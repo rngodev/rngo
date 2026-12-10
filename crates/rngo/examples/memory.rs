@@ -81,7 +81,6 @@ fn measure(limit: u64) -> (usize, usize) {
     let simulation = Dialect::primitive()
         .parse_simulation(&rngo::spec::from_value(spec()).unwrap())
         .unwrap()
-        .limit(limit)
         .log_reader(log.clone())
         .build()
         .unwrap();
@@ -90,7 +89,10 @@ fn measure(limit: u64) -> (usize, usize) {
     PEAK.store(baseline, Ordering::Relaxed);
 
     let mut inputs = 0;
-    for input in simulation.filter_map(|step| step.unwrap().into_input()) {
+    for input in simulation
+        .filter_map(|step| step.unwrap().into_input())
+        .take(limit as usize)
+    {
         log.push_input(input).unwrap();
         inputs += 1;
     }
