@@ -36,7 +36,7 @@
           "description": "How each input's data is generated."
         },
         "limit": {
-          "description": "Maximum number of inputs the effect produces.",
+          "description": "Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect\ninstead spreads exactly this many attempts across its window, each at a random time in its\nown equal slice; the window must be at least `limit` milliseconds long, and an attempt whose\ngenerator skips isn't retried.",
           "format": "uint64",
           "minimum": 1,
           "type": [
@@ -70,7 +70,7 @@
               "type": "null"
             }
           ],
-          "description": "What fires the effect: a clock rate expression or another effect."
+          "description": "What fires the effect: a clock rate expression or another effect. Without one, an effect\nwith an `end` and a `limit` spreads its limit across its window, and otherwise fires about\nonce a day (`hz(1, day)`)."
         }
       },
       "required": [

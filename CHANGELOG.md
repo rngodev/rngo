@@ -4,6 +4,10 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Changed
+
+- An effect with an `end` and a `limit` but no `trigger` (each from the effect, its prototype or a scenario) now spreads exactly `limit` inputs across its whole window, each at a random time in its own equal slice of it, instead of firing once a day and bunching its inputs at the start. Specs relying on the old behavior can set `trigger: hz(1, day)` to keep it. The window must be at least `limit` milliseconds long, else the effect is an error at `effects.<key>.limit`. An attempt whose generator skips isn't retried, so such an effect then produces fewer than `limit` inputs. Effects with a `trigger`, or with no `end` or no `limit`, are unchanged.
+
 ## 0.42.0 - 2026-11-30
 
 ### Added

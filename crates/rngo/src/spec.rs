@@ -242,9 +242,14 @@ pub struct Effect {
     pub start: Option<String>,
     /// When the effect ends, overriding its prototype's.
     pub end: Option<String>,
-    /// Maximum number of inputs the effect produces.
+    /// Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect
+    /// instead spreads exactly this many attempts across its window, each at a random time in its
+    /// own equal slice; the window must be at least `limit` milliseconds long, and an attempt whose
+    /// generator skips isn't retried.
     pub limit: Option<NonZeroU64>,
-    /// What fires the effect: a clock rate expression or another effect.
+    /// What fires the effect: a clock rate expression or another effect. Without one, an effect
+    /// with an `end` and a `limit` spreads its limit across its window, and otherwise fires about
+    /// once a day (`hz(1, day)`).
     pub trigger: Option<TriggerUnion>,
     /// Extra data attached to every input.
     pub metadata: Option<Value>,
