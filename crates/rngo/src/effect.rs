@@ -3,6 +3,7 @@ mod clock;
 pub mod generator;
 pub(crate) mod prototype;
 pub(crate) mod simulation;
+mod spread;
 mod trigger;
 
 use crate::SimulationError;
@@ -19,6 +20,7 @@ use jiff::{SignedDuration, Timestamp};
 use multi_try::MultiTry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use spread::Spread;
 use std::sync::Arc;
 use trigger::{Trigger, TriggerConfig};
 
@@ -223,7 +225,7 @@ pub struct EffectBuilder {
     limit: Option<u64>,
     channel: Option<String>,
     prototype_key: Option<String>,
-    trigger: TriggerConfig,
+    trigger: Option<TriggerConfig>,
     generator_builder: Option<Box<dyn GeneratorBuilder>>,
 }
 
@@ -236,7 +238,7 @@ impl EffectBuilder {
             limit: None,
             channel: None,
             prototype_key: None,
-            trigger: TriggerConfig::ClockExpression("hz(1, day)".into()),
+            trigger: None,
             generator_builder: None,
         }
     }
@@ -255,7 +257,7 @@ impl EffectBuilder {
         self
     }
 
-    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1.
+    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1. With an `end` and no trigger, the effect spreads this many attempts across its window, which must be at least `limit` milliseconds long.
     pub fn limit(mut self, limit: u64) -> Self {
         self.limit = Some(limit);
         self
@@ -275,19 +277,19 @@ impl EffectBuilder {
 
     /// Fires the effect once for each input of the effect `key`.
     pub fn trigger_effect(mut self, key: impl Into<String>) -> Self {
-        self.trigger = TriggerConfig::Effect { key: key.into() };
+        self.trigger = Some(TriggerConfig::Effect { key: key.into() });
         self
     }
 
     /// Fires the effect at a fixed rate, in inputs per second.
     pub fn trigger_hertz(mut self, hertz: f64) -> Self {
-        self.trigger = TriggerConfig::ClockHertz(hertz);
+        self.trigger = Some(TriggerConfig::ClockHertz(hertz));
         self
     }
 
-    /// Fires the effect at the rate a CEL expression returns, such as `hz(1, day)`; the default.
+    /// Fires the effect at the rate a CEL expression returns, such as `hz(1, day)`. Without any trigger, an effect with an `end` and a `limit` spreads exactly `limit` inputs across its window, and otherwise fires at `hz(1, day)`.
     pub fn trigger_expression(mut self, expression: impl Into<String>) -> Self {
-        self.trigger = TriggerConfig::ClockExpression(expression.into());
+        self.trigger = Some(TriggerConfig::ClockExpression(expression.into()));
         self
     }
 
@@ -368,6 +370,25 @@ impl EffectBuilder {
                 "start must be before end",
             ));
         }
+        let trigger_config = match (self.trigger, end, limit) {
+            (Some(trigger), _, _) => trigger,
+            (None, Some(end), Some(limit)) => {
+                if let Some(start) = start
+                    && start < end
+                    && end.duration_since(start).as_millis() < i128::from(limit)
+                {
+                    errors.push(BuildError::effect(
+                        self.key.clone(),
+                        EffectKey::Limit,
+                        format!(
+                            "an effect with no trigger spreads its limit across its window, which must be at least {limit} milliseconds long"
+                        ),
+                    ));
+                }
+                TriggerConfig::Spread { end, limit }
+            }
+            (None, _, _) => TriggerConfig::ClockExpression("hz(1, day)".into()),
+        };
         let Some(start) = start.filter(|_| errors.is_empty()) else {
             return Err(errors.into());
         };
@@ -394,7 +415,7 @@ impl EffectBuilder {
         };
 
         let trigger_result = build_trigger(
-            self.trigger.clone(),
+            trigger_config.clone(),
             &self.key,
             seed,
             start,
@@ -410,7 +431,7 @@ impl EffectBuilder {
                 key: self.key,
                 log_reader: log_reader.clone(),
                 trigger,
-                trigger_config: self.trigger,
+                trigger_config,
                 seed,
                 generator,
                 end_offset: end.map(|end| offset_from(end, origin)),
@@ -464,6 +485,17 @@ fn build_trigger(
         TriggerConfig::ClockHertz(hertz) => clock(Clock::builder().hertz(hertz)),
         TriggerConfig::ClockExpression(expression) => {
             clock(Clock::builder().expression(expression))
+        }
+        TriggerConfig::Spread { end, limit } => {
+            let mut spread = Spread::new(
+                key,
+                seed,
+                offset_from(start, origin),
+                offset_from(end, origin),
+                limit,
+            );
+            let next = spread.next();
+            Ok(Trigger::Spread { spread, next })
         }
     }
 }

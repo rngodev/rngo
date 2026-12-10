@@ -1,4 +1,5 @@
 use super::clock::Clock;
+use super::spread::Spread;
 use crate::SimulationError;
 use crate::effect::Input;
 use crate::log::LogReader;
@@ -10,6 +11,7 @@ pub(super) enum TriggerConfig {
     Effect { key: String },
     ClockHertz(f64),
     ClockExpression(String),
+    Spread { end: Timestamp, limit: u64 },
 }
 
 /// One firing of an effect's trigger.
@@ -43,6 +45,10 @@ pub(super) enum Trigger {
         /// The clock's next item: an offset, or the error computing it, which surfaces at the last offset.
         next: Option<Result<i64, SimulationError>>,
     },
+    Spread {
+        spread: Spread,
+        next: Option<i64>,
+    },
 }
 
 impl Trigger {
@@ -52,6 +58,7 @@ impl Trigger {
                 Ok(offset) => Some(*offset),
                 Err(_) => Some(clock.last()),
             },
+            Trigger::Spread { next, .. } => *next,
             Trigger::Effect {
                 log_reader,
                 key,
@@ -96,6 +103,14 @@ impl Trigger {
                 }
                 Err(error) => Some(Err(error)),
             },
+            Trigger::Spread { spread, next } => {
+                let offset = next.take()?;
+                *next = spread.next();
+                Some(Ok(TriggerEvent {
+                    sim_offset: offset,
+                    input_event: None,
+                }))
+            }
         }
     }
 }
