@@ -257,7 +257,7 @@ impl EffectBuilder {
         self
     }
 
-    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1. With an `end` and no trigger, the effect spreads this many attempts across its window, which must be at least `limit` milliseconds long.
+    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1.
     pub fn limit(mut self, limit: u64) -> Self {
         self.limit = Some(limit);
         self
@@ -287,7 +287,7 @@ impl EffectBuilder {
         self
     }
 
-    /// Fires the effect at the rate a CEL expression returns, such as `hz(1, day)`. Without any trigger, an effect with an `end` and a `limit` spreads exactly `limit` inputs across its window, and otherwise fires at `hz(1, day)`.
+    /// Fires the effect at the rate a CEL expression returns, such as `hz(1, day)`.
     pub fn trigger_expression(mut self, expression: impl Into<String>) -> Self {
         self.trigger = Some(TriggerConfig::ClockExpression(expression.into()));
         self

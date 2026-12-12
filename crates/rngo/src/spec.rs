@@ -229,6 +229,15 @@ impl<'de> Deserialize<'de> for TriggerUnion {
     }
 }
 
+///An effect describes a single logical source of inputs to the subject system.
+///
+///In order to generate an input, an effect must be triggered. There are two types of triggers:
+/// 1. a **clock** trigger fires based upon a (potentially dynamic) interval
+/// 2. an **effect** trigger fires whenever another effect generates an input
+///
+///If an effect does not specify a trigger, it will by default use a clock trigger with a period of
+///one day. However if the effect specifies `start`, `end` and `limit`, it will choose a period that
+///evenly distributes the inputs over the period.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -242,14 +251,9 @@ pub struct Effect {
     pub start: Option<String>,
     /// When the effect ends, overriding its prototype's.
     pub end: Option<String>,
-    /// Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect
-    /// instead spreads exactly this many attempts across its window, each at a random time in its
-    /// own equal slice; the window must be at least `limit` milliseconds long, and an attempt whose
-    /// generator skips isn't retried.
+    /// Maximum number of inputs produced.
     pub limit: Option<NonZeroU64>,
-    /// What fires the effect: a clock rate expression or another effect. Without one, an effect
-    /// with an `end` and a `limit` spreads its limit across its window, and otherwise fires about
-    /// once a day (`hz(1, day)`).
+    /// How the effect is triggered: either a clock expression or a refernce to another effect.
     pub trigger: Option<TriggerUnion>,
     /// Extra data attached to every input.
     pub metadata: Option<Value>,
