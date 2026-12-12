@@ -104,7 +104,7 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    /// A name for the project.
+    /// A name for the project, and the namespace of every effect's fully qualified key.
     pub key: Option<String>,
     /// Seed for the run's random numbers; 1 when omitted.
     pub seed: Option<u64>,

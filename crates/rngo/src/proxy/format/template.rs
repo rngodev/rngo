@@ -15,7 +15,8 @@ use crate::{FormatError, ParseError, spec};
 const TEMPLATE_NAME: &str = "template";
 
 /// Formats each event by rendering a Handlebars template against the whole `Input` (with the
-/// effect exposed as `effect.key`), without HTML escaping and with a `json` helper that serializes its one argument.
+/// effect exposed as `effect.key`, its fully qualified key as `effect.qualified`, and that key's
+/// parts as `effect.namespace`, `effect.resource` and `effect.action`), without HTML escaping and with a `json` helper that serializes its one argument.
 #[derive(Debug)]
 pub(crate) struct TemplateFormat {
     hbs: Handlebars<'static>,
@@ -65,7 +66,13 @@ fn json_helper(
 impl Format for TemplateFormat {
     fn format(&self, event: &Input, _context: &FormatContext) -> Result<String, FormatError> {
         let mut context = serde_json::to_value(event)?;
-        context["effect"] = json!({ "key": event.effect });
+        context["effect"] = json!({
+            "key": event.effect,
+            "qualified": event.key.to_string(),
+            "namespace": event.key.namespace,
+            "resource": event.key.resource,
+            "action": event.key.action,
+        });
         self.hbs
             .render(TEMPLATE_NAME, &context)
             .map_err(|e| FormatError::Render(e.to_string()))
@@ -137,6 +144,7 @@ mod tests {
             channel: None,
             id: 7,
             effect: "user".to_string(),
+            key: crate::QualifiedKey::parse("user"),
             timestamp: Timestamp::now(),
             data,
             metadata: vec![],
@@ -163,6 +171,18 @@ mod tests {
             json!({ "name": "alice" }),
         );
         assert_eq!(output.unwrap(), "user 7 alice");
+    }
+
+    #[test]
+    fn exposes_the_effects_qualified_key() {
+        let event = Input::new(7, "user.post", Timestamp::now(), json!({}))
+            .key(crate::QualifiedKey::parse("user.post").namespace("shop"));
+        let output = TemplateFormat::new(
+            "{{effect.qualified}} {{effect.namespace}} {{effect.resource}} {{effect.action}} {{effect.key}}",
+        )
+        .unwrap()
+        .format(&event, &FormatContext::new());
+        assert_eq!(output.unwrap(), "shop/user.post shop user post user.post");
     }
 
     #[test]

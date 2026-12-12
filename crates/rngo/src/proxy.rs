@@ -387,6 +387,7 @@ mod tests {
         Input {
             id,
             effect: "ping".into(),
+            key: crate::QualifiedKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: json!(null),
             metadata: vec![],

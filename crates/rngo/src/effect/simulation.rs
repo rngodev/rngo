@@ -63,6 +63,7 @@ pub struct SimulationBuilder {
     log_reader: Option<Arc<dyn LogReader>>,
     effect_builders: Vec<EffectBuilder>,
     seed: Option<u64>,
+    namespace: Option<String>,
     now: Option<Timestamp>,
     default_prototype: PrototypeBuilder,
     prototypes: IndexMap<String, PrototypeBuilder>,
@@ -74,6 +75,7 @@ impl SimulationBuilder {
             log_reader: None,
             effect_builders: vec![],
             seed: None,
+            namespace: None,
             now: None,
             default_prototype: PrototypeBuilder::default()
                 .start(Moment::Relative(SignedDuration::from_hours(24 * -30)))
@@ -90,6 +92,12 @@ impl SimulationBuilder {
     /// Seeds every random draw, so a run with the same seed, `now` and spec repeats exactly; defaults to 1.
     pub fn seed(mut self, seed: u64) -> Self {
         self.seed = Some(seed);
+        self
+    }
+
+    /// The namespace of every effect's fully qualified key; effects have none without it.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
         self
     }
 
@@ -198,6 +206,7 @@ impl SimulationBuilder {
             let context = EffectContext {
                 now,
                 seed: self.seed.unwrap_or(1),
+                namespace: self.namespace.as_deref(),
                 prototype,
                 log_reader: log_reader.clone(),
             };

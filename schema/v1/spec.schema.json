@@ -258,7 +258,7 @@
       "type": "object"
     },
     "key": {
-      "description": "A name for the project.",
+      "description": "A name for the project, and the namespace of every effect's fully qualified key.",
       "type": [
         "string",
         "null"

@@ -281,6 +281,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".into(),
+            key: crate::QualifiedKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: Value::String("x".into()),
             metadata: vec![],

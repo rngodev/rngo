@@ -4,6 +4,11 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Added
+
+- Every effect has a fully qualified key, `namespace/resource.action`: the spec's `key` is the namespace, and the effect's name splits at its first period into resource and action (`user.post` is resource `user`, action `post`; a name with no period is all action). Missing parts and their separators are left out, so without a spec `key` an effect's qualified key is its name, as before. Specs still name effects as they do today. Each input carries it as `key` (`{ "namespace", "resource", "action" }`, from `QualifiedKey`), the log's `inputs` table has `namespace`, `resource` and `action` columns (an existing log gains them when reopened), and `template` formats can use `effect.qualified`, `effect.namespace`, `effect.resource` and `effect.action`. `SimulationBuilder::namespace` sets the namespace in Rust.
+- Effect files can go in a subdirectory of `.rngo/effects/` named after a prototype: `.rngo/effects/api/user.post.yml` is effect `user.post` with `prototype: api` unless it sets its own. Subdirectories can't be nested, and two effect files with the same name are an error naming both.
+
 ### Changed
 
 - An effect with an `end` and a `limit` but no `trigger` (each from the effect, its prototype or a scenario) now spreads exactly `limit` inputs across its whole window, each at a random time in its own equal slice of it, instead of firing once a day and bunching its inputs at the start. Specs relying on the old behavior can set `trigger: hz(1, day)` to keep it. The window must be at least `limit` milliseconds long, else the effect is an error at `effects.<key>.limit`. An attempt whose generator skips isn't retried, so such an effect then produces fewer than `limit` inputs. Effects with a `trigger`, or with no `end` or no `limit`, are unchanged.

@@ -107,6 +107,10 @@ impl Dialect {
             simulation_builder = simulation_builder.seed(seed);
         }
 
+        if let Some(key) = &spec.key {
+            simulation_builder = simulation_builder.namespace(key);
+        }
+
         if let Some(start) = &spec.start {
             match simulation_moment_parser.parse("start", start) {
                 Ok(timestamp) => {
@@ -522,5 +526,40 @@ mod tests {
     #[test]
     fn missing_spec_seed_defaults_to_one() {
         assert_eq!(first_values(None), first_values(Some(1)));
+    }
+
+    fn first_key(key: Option<&str>) -> crate::QualifiedKey {
+        let mut value = serde_json::json!({
+            "start": "2024-01-01",
+            "end": "2024-02-01",
+            "effects": {
+                "user.post": { "trigger": "hz(1, day)", "generator": { "type": "constant", "value": 1 } }
+            }
+        });
+        if let Some(key) = key {
+            value["key"] = serde_json::json!(key);
+        }
+        Dialect::primitive()
+            .parse_simulation(&spec::from_value(value).unwrap())
+            .unwrap()
+            .standalone()
+            .unwrap()
+            .find_map(|step| step.unwrap().into_input())
+            .unwrap()
+            .key
+    }
+
+    #[test]
+    fn spec_key_is_the_namespace_of_every_input() {
+        let key = first_key(Some("shop"));
+        assert_eq!(key.namespace.as_deref(), Some("shop"));
+        assert_eq!(key.resource.as_deref(), Some("user"));
+        assert_eq!(key.action, "post");
+        assert_eq!(key.to_string(), "shop/user.post");
+    }
+
+    #[test]
+    fn without_a_spec_key_inputs_have_no_namespace() {
+        assert_eq!(first_key(None).to_string(), "user.post");
     }
 }
