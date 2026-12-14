@@ -1,5 +1,5 @@
 use rngo::generator::{GeneratorEdge, GeneratorEdgeKind};
-use rngo::{BatchTarget, BuildError, ChannelError, EffectKey, SimulationKey};
+use rngo::{BatchTarget, BuildError, ChannelError, EffectPart, SimulationKey};
 use std::io::ErrorKind;
 
 #[test]
@@ -13,10 +13,10 @@ fn build_errors_built_outside_the_crate_can_be_read_back() {
         other => panic!("expected a simulation error, got {other:?}"),
     }
 
-    match BuildError::effect("user", EffectKey::Trigger, "bad trigger") {
+    match BuildError::effect("user", EffectPart::Trigger, "bad trigger") {
         BuildError::Effect {
             effect,
-            key: EffectKey::Trigger,
+            key: EffectPart::Trigger,
             ..
         } => assert_eq!(effect, "user"),
         other => panic!("expected an effect error, got {other:?}"),

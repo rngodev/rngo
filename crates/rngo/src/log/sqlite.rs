@@ -1,4 +1,4 @@
-use crate::effect::Input;
+use crate::effect::{EffectKey, Input};
 use crate::log::pool::InputPool;
 use crate::log::{LogReader, LogWriter, Metadata};
 use crate::{Level, LogError, Output, Rng};
@@ -46,6 +46,44 @@ fn check_version(connection: &Connection) -> Result<(), LogError> {
     }
 }
 
+/// Adds the qualified key columns to an `inputs` table from a log written before they existed;
+/// its rows keep `NULL` there.
+fn add_key_columns(connection: &Connection) -> Result<(), LogError> {
+    let columns: Vec<String> = connection
+        .prepare("SELECT name FROM pragma_table_info('inputs')")
+        .sqlite()?
+        .query_map([], |row| row.get(0))
+        .sqlite()?
+        .collect::<Result<_, _>>()
+        .sqlite()?;
+    for column in ["namespace", "resource", "action"] {
+        if !columns.iter().any(|c| c == column) {
+            connection
+                .execute_batch(&format!("ALTER TABLE inputs ADD COLUMN {column} TEXT"))
+                .sqlite()?;
+        }
+    }
+    Ok(())
+}
+
+/// The qualified key of a logged input; rows logged before the key columns existed have no
+/// `action`, so their key is parsed from the effect name.
+fn row_key(
+    effect: &str,
+    namespace: Option<String>,
+    resource: Option<String>,
+    action: Option<String>,
+) -> EffectKey {
+    let Some(action) = action else {
+        return EffectKey::parse(effect);
+    };
+    EffectKey {
+        namespace,
+        resource,
+        action,
+    }
+}
+
 /// A log persisted to `log.sqlite`, buffering writes in batched transactions. Its tables are a
 /// public contract that SQL signals query, documented in
 /// [`LOG.md`](https://github.com/rngodev/rngo/blob/main/LOG.md).
@@ -86,7 +124,10 @@ impl SqliteLog {
                     effect TEXT NOT NULL,
                     timestamp INTEGER NOT NULL,
                     data TEXT NOT NULL,
-                    metadata TEXT NOT NULL
+                    metadata TEXT NOT NULL,
+                    namespace TEXT,
+                    resource TEXT,
+                    action TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS outputs (
@@ -121,6 +162,7 @@ impl SqliteLog {
                 Self::VERSION
             ))
             .sqlite()?;
+        add_key_columns(&connection)?;
 
         Ok(SqliteLog {
             state: Mutex::new(State {
@@ -272,7 +314,7 @@ impl LogWriter for SqliteLog {
         state
             .connection
             .prepare_cached(
-                "INSERT INTO inputs (id, effect, timestamp, data, metadata) VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO inputs (id, effect, timestamp, data, metadata, namespace, resource, action) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             ).sqlite()?
             .execute(rusqlite::params![
                 input.id as i64,
@@ -280,6 +322,9 @@ impl LogWriter for SqliteLog {
                 input.timestamp.as_millisecond(),
                 serde_json::to_string(&input.data)?,
                 serde_json::to_string(&input.metadata)?,
+                input.key.namespace,
+                input.key.resource,
+                input.key.action,
             ]).sqlite()?;
 
         state.pool.push(&input.effect, input.id);
@@ -340,7 +385,7 @@ fn sql_value_to_json(value: SqlValue) -> Result<serde_json::Value, LogError> {
 fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
     let row = connection
         .prepare_cached(
-            "SELECT id, effect, timestamp, data, metadata FROM inputs ORDER BY id DESC LIMIT 1",
+            "SELECT id, effect, timestamp, data, metadata, namespace, resource, action FROM inputs ORDER BY id DESC LIMIT 1",
         )
         .sqlite()?
         .query_row([], |row| {
@@ -349,12 +394,13 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
             let timestamp: i64 = row.get(2)?;
             let data: String = row.get(3)?;
             let metadata: String = row.get(4)?;
-            Ok((id, effect, timestamp, data, metadata))
+            let key = row_key(&effect, row.get(5)?, row.get(6)?, row.get(7)?);
+            Ok((id, effect, key, timestamp, data, metadata))
         })
         .optional()
         .sqlite()?;
 
-    let Some((id, effect, timestamp, data, metadata)) = row else {
+    let Some((id, effect, key, timestamp, data, metadata)) = row else {
         return Ok(None);
     };
 
@@ -362,6 +408,7 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
         channel: None,
         id: id as u64,
         effect,
+        key,
         timestamp: timestamp_from_millis(timestamp),
         data: serde_json::from_str(&data)?,
         metadata: serde_json::from_str(&metadata)?,
@@ -374,18 +421,19 @@ fn query_last_for_effect(
 ) -> Result<Option<Arc<Input>>, LogError> {
     let row = connection
         .prepare_cached(
-            "SELECT id, timestamp, data, metadata FROM inputs WHERE effect = ?1 ORDER BY id DESC LIMIT 1",
+            "SELECT id, timestamp, data, metadata, namespace, resource, action FROM inputs WHERE effect = ?1 ORDER BY id DESC LIMIT 1",
         ).sqlite()?
         .query_row(rusqlite::params![key], |row| {
             let id: i64 = row.get(0)?;
             let timestamp: i64 = row.get(1)?;
             let data: String = row.get(2)?;
             let metadata: String = row.get(3)?;
-            Ok((id, timestamp, data, metadata))
+            let qualified_key = row_key(key, row.get(4)?, row.get(5)?, row.get(6)?);
+            Ok((id, qualified_key, timestamp, data, metadata))
         })
         .optional().sqlite()?;
 
-    let Some((id, timestamp, data, metadata)) = row else {
+    let Some((id, qualified_key, timestamp, data, metadata)) = row else {
         return Ok(None);
     };
 
@@ -393,6 +441,7 @@ fn query_last_for_effect(
         channel: None,
         id: id as u64,
         effect: key.to_string(),
+        key: qualified_key,
         timestamp: timestamp_from_millis(timestamp),
         data: serde_json::from_str(&data)?,
         metadata: serde_json::from_str(&metadata)?,
@@ -400,14 +449,17 @@ fn query_last_for_effect(
 }
 
 fn query_by_id(connection: &Connection, key: &str, id: u64) -> Result<Input, LogError> {
-    let (timestamp, data, metadata) = connection
-        .prepare_cached("SELECT timestamp, data, metadata FROM inputs WHERE id = ?1")
+    let (qualified_key, timestamp, data, metadata) = connection
+        .prepare_cached(
+            "SELECT timestamp, data, metadata, namespace, resource, action FROM inputs WHERE id = ?1",
+        )
         .sqlite()?
         .query_row(rusqlite::params![id as i64], |row| {
             let timestamp: i64 = row.get(0)?;
             let data: String = row.get(1)?;
             let metadata: String = row.get(2)?;
-            Ok((timestamp, data, metadata))
+            let qualified_key = row_key(key, row.get(3)?, row.get(4)?, row.get(5)?);
+            Ok((qualified_key, timestamp, data, metadata))
         })
         .sqlite()?;
 
@@ -415,6 +467,7 @@ fn query_by_id(connection: &Connection, key: &str, id: u64) -> Result<Input, Log
         channel: None,
         id,
         effect: key.to_string(),
+        key: qualified_key,
         timestamp: timestamp_from_millis(timestamp),
         data: serde_json::from_str(&data)?,
         metadata: serde_json::from_str(&metadata)?,
@@ -572,6 +625,62 @@ mod tests {
     }
 
     #[test]
+    fn stores_and_reads_back_the_qualified_key() {
+        let tmp = TempDir::new().unwrap();
+        let log = SqliteLog::in_dir(tmp.path()).unwrap();
+        let key = crate::EffectKey::parse("user.post").namespace("shop");
+        log.push_input(
+            Input::new(1, "user.post", Timestamp::now(), serde_json::json!(1)).key(key.clone()),
+        )
+        .unwrap();
+        log.push_input(Input::new(
+            2,
+            "ping",
+            Timestamp::now(),
+            serde_json::json!(1),
+        ))
+        .unwrap();
+
+        assert_eq!(log.last_for_effect("user.post").unwrap().key, key);
+        assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
+        let columns = log
+            .query("SELECT json_array(namespace, resource, action) FROM inputs WHERE id = 1")
+            .unwrap();
+        assert_eq!(columns, serde_json::json!(r#"["shop","user","post"]"#));
+        let resource = log
+            .query("SELECT resource FROM inputs WHERE id = 2")
+            .unwrap();
+        assert_eq!(resource, serde_json::Value::Null);
+    }
+
+    #[test]
+    fn a_log_written_before_the_key_columns_gains_them() {
+        let tmp = TempDir::new().unwrap();
+        open(tmp.path())
+            .execute_batch(&format!(
+                "CREATE TABLE inputs (id INTEGER NOT NULL, effect TEXT NOT NULL, timestamp INTEGER NOT NULL, data TEXT NOT NULL, metadata TEXT NOT NULL);
+                INSERT INTO inputs VALUES (1, 'user.post', 0, '1', '[]');
+                PRAGMA user_version = {};",
+                SqliteLog::VERSION
+            ))
+            .unwrap();
+
+        let log = SqliteLog::in_dir(tmp.path()).unwrap();
+        assert_eq!(
+            log.last_for_effect("user.post").unwrap().key,
+            crate::EffectKey::parse("user.post")
+        );
+        log.push_input(Input::new(
+            2,
+            "ping",
+            Timestamp::now(),
+            serde_json::json!(1),
+        ))
+        .unwrap();
+        assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
+    }
+
+    #[test]
     fn reads_back_input_timestamps_as_milliseconds() {
         let tmp = TempDir::new().unwrap();
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
@@ -581,6 +690,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".to_string(),
+            key: crate::EffectKey::parse("ping"),
             timestamp,
             data: serde_json::json!(1),
             metadata: vec![],
@@ -606,6 +716,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".to_string(),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: serde_json::json!({ "a": 1 }),
             metadata: vec![GeneratorMetadata {
@@ -749,6 +860,7 @@ mod tests {
                 channel: None,
                 id: (i + 1) as u64,
                 effect: "ping".to_string(),
+                key: crate::EffectKey::parse("ping"),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],
@@ -780,6 +892,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".to_string(),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: serde_json::json!(1),
             metadata: vec![],
@@ -794,6 +907,7 @@ mod tests {
             channel: None,
             id: 2,
             effect: "ping".to_string(),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: serde_json::json!(2),
             metadata: vec![],
@@ -814,6 +928,7 @@ mod tests {
                 channel: None,
                 id: i,
                 effect: effect.to_string(),
+                key: crate::EffectKey::parse(effect),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],
@@ -843,6 +958,7 @@ mod tests {
                 channel: None,
                 id: i,
                 effect: "a".to_string(),
+                key: crate::EffectKey::parse("a"),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],
@@ -880,6 +996,7 @@ mod tests {
                 channel: None,
                 id: i,
                 effect: effect.to_string(),
+                key: crate::EffectKey::parse(effect),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],

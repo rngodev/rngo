@@ -1897,3 +1897,138 @@ fn dry_run_rejects_a_batch_size_that_isnt_positive() {
 
     assert!(error.contains("channels.db.size"), "{error}");
 }
+
+/// A `.rngo` dir whose `spec.yml` defines prototype `api` (writing to `logger`, which appends to
+/// `output`) and prototype `quiet` (no channel).
+fn prototype_rngo_dir(base: &Path, output: &Path) -> std::path::PathBuf {
+    let rngo_dir = base.join(".rngo");
+    fs::create_dir_all(rngo_dir.join("effects")).unwrap();
+    let window = json!({ "start": "2024-01-01", "end": "2024-01-04" });
+    let mut api = window.clone();
+    api["channel"] = json!("logger");
+    write_yaml(
+        rngo_dir.join("spec.yml"),
+        &json!({
+            "seed": 1,
+            "channels": {
+                "logger": { "format": {}, "type": "stream", "command": append_stdin_to(output) }
+            },
+            "prototypes": { "api": api, "quiet": window }
+        }),
+    );
+    rngo_dir
+}
+
+fn subdirectory_effect() -> serde_json::Value {
+    let mut effect = ping_spec("unused")["effects"]["ping"].take();
+    effect.as_object_mut().unwrap().remove("channel");
+    effect
+}
+
+fn dry_run_error(rngo_dir: &Path) -> String {
+    let options = EvalOptions {
+        dry_run: true,
+        ..EvalOptions::default()
+    };
+    eval(Some(rngo_dir), options).unwrap_err().to_string()
+}
+
+#[test]
+fn an_effect_in_a_subdirectory_uses_the_prototype_named_after_it() {
+    let tmp = TempDir::new().unwrap();
+    let output = tmp.path().join("output.txt");
+    let rngo_dir = prototype_rngo_dir(tmp.path(), &output);
+    fs::create_dir_all(rngo_dir.join("effects/api")).unwrap();
+    write_yaml(
+        rngo_dir.join("effects/api/user.post.yml"),
+        &subdirectory_effect(),
+    );
+
+    eval(Some(&rngo_dir), EvalOptions::default()).unwrap();
+
+    assert!(lines(&output) > 0);
+    let connection = rusqlite::Connection::open(rngo_dir.join("evals/last/log.sqlite")).unwrap();
+    let (effect, resource, action): (String, String, String) = connection
+        .query_row(
+            "SELECT effect, resource, action FROM inputs LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (effect.as_str(), resource.as_str(), action.as_str()),
+        ("user.post", "user", "post")
+    );
+}
+
+#[test]
+fn an_effects_own_prototype_beats_its_subdirectory() {
+    let tmp = TempDir::new().unwrap();
+    let output = tmp.path().join("output.txt");
+    let rngo_dir = prototype_rngo_dir(tmp.path(), &output);
+    fs::create_dir_all(rngo_dir.join("effects/api")).unwrap();
+    let mut effect = subdirectory_effect();
+    effect["prototype"] = json!("quiet");
+    write_yaml(rngo_dir.join("effects/api/ping.yml"), &effect);
+
+    eval(Some(&rngo_dir), EvalOptions::default()).unwrap();
+
+    assert!(!output.exists() || lines(&output) == 0);
+}
+
+#[test]
+fn a_subdirectory_naming_no_prototype_is_an_unknown_prototype() {
+    let tmp = TempDir::new().unwrap();
+    let rngo_dir = prototype_rngo_dir(tmp.path(), &tmp.path().join("output.txt"));
+    fs::create_dir_all(rngo_dir.join("effects/nope")).unwrap();
+    write_yaml(
+        rngo_dir.join("effects/nope/ping.yml"),
+        &subdirectory_effect(),
+    );
+
+    let message = dry_run_error(&rngo_dir);
+    assert!(message.contains("effects.ping.prototype"), "{message}");
+}
+
+#[test]
+fn effect_files_with_the_same_name_are_an_error_naming_both() {
+    let tmp = TempDir::new().unwrap();
+    let rngo_dir = prototype_rngo_dir(tmp.path(), &tmp.path().join("output.txt"));
+    fs::create_dir_all(rngo_dir.join("effects/api")).unwrap();
+    fs::create_dir_all(rngo_dir.join("effects/quiet")).unwrap();
+    write_yaml(
+        rngo_dir.join("effects/api/ping.yml"),
+        &subdirectory_effect(),
+    );
+    write_yaml(
+        rngo_dir.join("effects/quiet/ping.yml"),
+        &subdirectory_effect(),
+    );
+
+    let message = dry_run_error(&rngo_dir);
+    assert!(
+        message.contains(&format!("api{}ping.yml", std::path::MAIN_SEPARATOR)),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("quiet{}ping.yml", std::path::MAIN_SEPARATOR)),
+        "{message}"
+    );
+}
+
+#[test]
+fn nested_effect_subdirectories_are_an_error_naming_the_file() {
+    let tmp = TempDir::new().unwrap();
+    let rngo_dir = prototype_rngo_dir(tmp.path(), &tmp.path().join("output.txt"));
+    fs::create_dir_all(rngo_dir.join("effects/api/v2")).unwrap();
+    write_yaml(
+        rngo_dir.join("effects/api/v2/ping.yml"),
+        &subdirectory_effect(),
+    );
+
+    let message = dry_run_error(&rngo_dir);
+    assert!(
+        message.contains(&format!("v2{}ping.yml", std::path::MAIN_SEPARATOR)),
+        "{message}"
+    );
+}

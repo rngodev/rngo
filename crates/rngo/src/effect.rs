@@ -1,5 +1,6 @@
 pub(crate) mod bound;
 mod clock;
+mod effect_key;
 pub mod generator;
 pub(crate) mod prototype;
 pub(crate) mod simulation;
@@ -9,7 +10,7 @@ mod trigger;
 use crate::SimulationError;
 use crate::effect::bound::{Bound, BoundKind};
 use crate::effect::prototype::Prototype;
-use crate::error::{BuildError, BuildErrors, EffectKey};
+use crate::error::{BuildError, BuildErrors, EffectPart};
 use crate::log::{LogReader, Metadata};
 use crate::moment::offset_timestamp;
 use clock::Clock;
@@ -24,11 +25,13 @@ use spread::Spread;
 use std::sync::Arc;
 use trigger::{Trigger, TriggerConfig};
 
+pub use effect_key::EffectKey;
 pub use trigger::TriggerEvent;
 
 #[derive(Debug)]
 pub(crate) struct Effect {
     pub(crate) key: String,
+    qualified_key: EffectKey,
     log_reader: Arc<dyn LogReader>,
     trigger: Trigger,
     trigger_config: TriggerConfig,
@@ -109,6 +112,7 @@ impl Iterator for Effect {
             Some(Ok(Step::Input(Input {
                 id: last_id + 1,
                 effect: self.key.clone(),
+                key: self.qualified_key.clone(),
                 timestamp,
                 data,
                 metadata: result.metadata,
@@ -150,6 +154,9 @@ impl Step {
 pub struct Input {
     pub id: u64,
     pub effect: String,
+    /// Its effect's fully qualified key.
+    #[serde(default)]
+    pub key: EffectKey,
     pub timestamp: Timestamp,
     pub data: Value,
     pub metadata: Vec<GeneratorMetadata>,
@@ -161,11 +168,13 @@ pub struct Input {
 }
 
 impl Input {
-    /// Input `id` from effect `effect`, with no metadata and no channel.
+    /// Input `id` from effect `effect`, keyed by the effect's name with no namespace, with no metadata and no channel.
     pub fn new(id: u64, effect: impl Into<String>, timestamp: Timestamp, data: Value) -> Self {
+        let effect = effect.into();
         Input {
             id,
-            effect: effect.into(),
+            key: EffectKey::parse(&effect),
+            effect,
             timestamp,
             data,
             metadata: vec![],
@@ -181,6 +190,12 @@ impl Input {
     /// The key of the channel the proxy sends it to.
     pub fn channel(mut self, channel: impl Into<String>) -> Self {
         self.channel = Some(channel.into());
+        self
+    }
+
+    /// Its effect's fully qualified key.
+    pub fn key(mut self, key: EffectKey) -> Self {
+        self.key = key;
         self
     }
 }
@@ -212,6 +227,7 @@ impl From<SkippedInput> for Metadata {
 pub(crate) struct EffectContext<'a> {
     pub(crate) now: Timestamp,
     pub(crate) seed: u64,
+    pub(crate) namespace: Option<&'a str>,
     pub(crate) prototype: &'a Prototype,
     pub(crate) log_reader: Arc<dyn LogReader>,
 }
@@ -304,6 +320,7 @@ impl EffectBuilder {
         let EffectContext {
             now,
             seed,
+            namespace,
             prototype,
             log_reader,
         } = context;
@@ -311,7 +328,7 @@ impl EffectBuilder {
         if self.limit == Some(0) {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Limit,
+                EffectPart::Limit,
                 "limit must be at least 1",
             ));
         }
@@ -322,24 +339,23 @@ impl EffectBuilder {
                 .transpose()
                 .map_err(|e| {
                     errors.extend(e.iter().map(|e| {
-                        BuildError::effect(self.key.clone(), EffectKey::Start, e.message())
+                        BuildError::effect(self.key.clone(), EffectPart::Start, e.message())
                     }))
                 })
                 .ok()
                 .flatten();
-        let own_end = self
-            .end
-            .as_ref()
-            .map(|bound| bound.resolve(now, Some(prototype)))
-            .transpose()
-            .map_err(|e| {
-                errors.extend(
-                    e.iter()
-                        .map(|e| BuildError::effect(self.key.clone(), EffectKey::End, e.message())),
-                )
-            })
-            .ok()
-            .flatten();
+        let own_end =
+            self.end
+                .as_ref()
+                .map(|bound| bound.resolve(now, Some(prototype)))
+                .transpose()
+                .map_err(|e| {
+                    errors.extend(e.iter().map(|e| {
+                        BuildError::effect(self.key.clone(), EffectPart::End, e.message())
+                    }))
+                })
+                .ok()
+                .flatten();
         if !errors.is_empty() {
             return Err(errors.into());
         }
@@ -350,14 +366,14 @@ impl EffectBuilder {
         if start.is_none() {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Start,
+                EffectPart::Start,
                 "start must be set on the effect or its prototype",
             ));
         }
         if end.is_none() && limit.is_none() {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::End,
+                EffectPart::End,
                 "end or limit must be set on the effect or its prototype",
             ));
         }
@@ -366,7 +382,7 @@ impl EffectBuilder {
         {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Start,
+                EffectPart::Start,
                 "start must be before end",
             ));
         }
@@ -379,7 +395,7 @@ impl EffectBuilder {
                 {
                     errors.push(BuildError::effect(
                         self.key.clone(),
-                        EffectKey::Limit,
+                        EffectPart::Limit,
                         format!(
                             "an effect with no trigger spreads its limit across its window, which must be at least {limit} milliseconds long"
                         ),
@@ -408,7 +424,7 @@ impl EffectBuilder {
         } else {
             Err(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Generator,
+                EffectPart::Generator,
                 "generator was not set",
             )
             .into())
@@ -428,6 +444,10 @@ impl EffectBuilder {
             .map_err(|e| e.into_iter().flatten().collect::<Vec<_>>())
         {
             Ok((generator, trigger)) if errors.is_empty() => Ok(Effect {
+                qualified_key: match namespace {
+                    Some(namespace) => EffectKey::parse(&self.key).namespace(namespace),
+                    None => EffectKey::parse(&self.key),
+                },
                 key: self.key,
                 log_reader: log_reader.clone(),
                 trigger,
@@ -518,6 +538,7 @@ mod tests {
         EffectContext {
             now: Timestamp::now(),
             seed: 1,
+            namespace: None,
             prototype,
             log_reader: Arc::new(SimpleLog::new()),
         }

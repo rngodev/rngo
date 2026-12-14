@@ -18,9 +18,9 @@ pub mod spec;
 pub use audit::{Audit, AuditBuilder, AuditReport, signal};
 pub use dialect::Dialect;
 pub use effect::simulation::{Simulation, SimulationBuilder, StandaloneSimulation};
-pub use effect::{Input, SkippedInput, Step, generator};
+pub use effect::{EffectKey, Input, SkippedInput, Step, generator};
 pub use error::{
-    BatchTarget, BuildError, BuildErrors, ChannelError, EffectKey, FormatError, LogError,
+    BatchTarget, BuildError, BuildErrors, ChannelError, EffectPart, FormatError, LogError,
     ParseError, ParseErrorKind, ParseErrors, ProxyError, SignalError, SimulationError,
     SimulationKey,
 };

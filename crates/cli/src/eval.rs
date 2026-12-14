@@ -4,6 +4,7 @@ use console::style;
 use rngo::signal::SignalOutcome;
 use rngo::{Dialect, LogWriter, SqliteLog, Step, StopHandle, spec};
 use status::StatusWriter;
+use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -239,7 +240,7 @@ fn resolve_source(path: Option<&Path>) -> Result<Source, Box<dyn Error>> {
     })
 }
 
-/// Builds a spec from `spec.yml` in `rngo_dir`, merged with each section's per-file `*.yml`, keyed by file stem.
+/// Builds a spec from `spec.yml` in `rngo_dir`, merged with each section's per-file `*.yml`, keyed by file stem; an effect file in a subdirectory of `effects` defaults to the prototype named after it.
 fn load_spec(rngo_dir: &Path) -> Result<spec::Spec, Box<dyn Error>> {
     let spec_path = rngo_dir.join("spec.yml");
 
@@ -270,22 +271,100 @@ fn merge_section(
         return Ok(());
     }
 
-    let mut paths: Vec<_> = fs::read_dir(&section_dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yml"))
+    let mut files: Vec<(PathBuf, Option<String>)> = yml_files(&section_dir)?
+        .into_iter()
+        .map(|path| (path, None))
         .collect();
-    paths.sort();
+    if section == "effects" {
+        for dir in subdirectories(&section_dir)? {
+            if let Some(nested) = subdirectories(&dir)?
+                .iter()
+                .find_map(|nested| first_yml_file(nested).transpose())
+                .transpose()?
+            {
+                return Err(format!(
+                    "{}: effect files can only be one subdirectory deep",
+                    nested.display()
+                )
+                .into());
+            }
+            let prototype = file_name(&dir)?;
+            files.extend(
+                yml_files(&dir)?
+                    .into_iter()
+                    .map(|path| (path, Some(prototype.clone()))),
+            );
+        }
+    }
 
-    for path in paths {
+    let mut sources: HashMap<String, PathBuf> = HashMap::new();
+    for (path, prototype) in files {
         let key = path
             .file_stem()
             .and_then(|s| s.to_str())
             .ok_or_else(|| format!("invalid filename: {}", path.display()))?
             .to_string();
-        spec[section][key] = read_yaml(&path)?;
+        if let Some(first) = sources.get(&key) {
+            return Err(format!(
+                "{} and {} both define {section} `{key}`",
+                first.display(),
+                path.display()
+            )
+            .into());
+        }
+        let mut value = read_yaml(&path)?;
+        if let Some(prototype) = prototype
+            && value.get("prototype").is_none()
+        {
+            value["prototype"] = serde_json::json!(prototype);
+        }
+        spec[section][&key] = value;
+        sources.insert(key, path);
     }
     Ok(())
+}
+
+/// The `*.yml` files directly in `dir`, sorted.
+fn yml_files(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut paths: Vec<_> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("yml"))
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+/// The directories directly in `dir`, sorted.
+fn subdirectories(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    let mut paths: Vec<_> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+/// The first `*.yml` file anywhere under `dir`, if any.
+fn first_yml_file(dir: &Path) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    if let Some(file) = yml_files(dir)?.into_iter().next() {
+        return Ok(Some(file));
+    }
+    for nested in subdirectories(dir)? {
+        if let Some(file) = first_yml_file(&nested)? {
+            return Ok(Some(file));
+        }
+    }
+    Ok(None)
+}
+
+fn file_name(path: &Path) -> Result<String, Box<dyn Error>> {
+    Ok(path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("invalid name: {}", path.display()))?
+        .to_string())
 }
 
 /// Replaces every channel with a `stdout` one that keeps only its `format`.

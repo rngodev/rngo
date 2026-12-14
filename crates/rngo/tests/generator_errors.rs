@@ -1,6 +1,6 @@
 use rngo::build::*;
 use rngo::generator::GeneratorEdgeKind;
-use rngo::{BuildError, Dialect, EffectKey, ParseError, Simulation};
+use rngo::{BuildError, Dialect, EffectPart, ParseError, Simulation};
 
 #[test]
 fn builder() {
@@ -62,7 +62,7 @@ fn builder() {
     assert!(matches!(
         no_generator_error,
         BuildError::Effect {
-            key: EffectKey::Generator,
+            key: EffectPart::Generator,
             ..
         }
     ));

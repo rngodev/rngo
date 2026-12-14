@@ -19,6 +19,9 @@ One row per input an effect produced and the proxy sent, in the order they were 
 | `timestamp` | integer | The input's simulated time. |
 | `data` | JSON | The generated value. |
 | `metadata` | JSON | An array of generator metadata: objects with a `type`, an optional `attribute` (a JSON pointer into `data`) and optional `data`. |
+| `namespace` | text or null | The namespace of the effect's fully qualified key: the spec's `key`, or null without one. |
+| `resource` | text or null | The part of the effect's key before its first period, or null if it has none. |
+| `action` | text or null | The rest of the effect's key (all of it when it has no period). Null only in rows logged before these columns existed. |
 
 ## `outputs`
 
