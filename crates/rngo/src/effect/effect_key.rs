@@ -6,16 +6,16 @@ use std::fmt;
 /// parts and their separators.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct QualifiedKey {
+pub struct EffectKey {
     pub namespace: Option<String>,
     pub resource: Option<String>,
     pub action: String,
 }
 
-impl QualifiedKey {
+impl EffectKey {
     /// A key with only an action.
     pub fn new(action: impl Into<String>) -> Self {
-        QualifiedKey {
+        EffectKey {
             namespace: None,
             resource: None,
             action: action.into(),
@@ -26,8 +26,8 @@ impl QualifiedKey {
     /// a name with no period is all action.
     pub fn parse(name: &str) -> Self {
         match name.split_once('.') {
-            Some((resource, action)) => QualifiedKey::new(action).resource(resource),
-            None => QualifiedKey::new(name),
+            Some((resource, action)) => EffectKey::new(action).resource(resource),
+            None => EffectKey::new(name),
         }
     }
 
@@ -42,7 +42,7 @@ impl QualifiedKey {
     }
 }
 
-impl fmt::Display for QualifiedKey {
+impl fmt::Display for EffectKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(namespace) = &self.namespace {
             write!(f, "{namespace}/")?;
@@ -56,18 +56,18 @@ impl fmt::Display for QualifiedKey {
 
 #[cfg(test)]
 mod tests {
-    use super::QualifiedKey;
+    use super::EffectKey;
 
     #[test]
     fn a_name_without_a_period_is_all_action() {
-        let key = QualifiedKey::parse("ping");
-        assert_eq!(key, QualifiedKey::new("ping"));
+        let key = EffectKey::parse("ping");
+        assert_eq!(key, EffectKey::new("ping"));
         assert_eq!(key.to_string(), "ping");
     }
 
     #[test]
     fn a_name_splits_at_its_first_period() {
-        let key = QualifiedKey::parse("api.auth.sign-up");
+        let key = EffectKey::parse("api.auth.sign-up");
         assert_eq!(key.resource.as_deref(), Some("api"));
         assert_eq!(key.action, "auth.sign-up");
         assert_eq!(key.to_string(), "api.auth.sign-up");
@@ -75,22 +75,20 @@ mod tests {
 
     #[test]
     fn display_drops_missing_parts_and_their_separators() {
-        assert_eq!(QualifiedKey::parse("user.post").to_string(), "user.post");
+        assert_eq!(EffectKey::parse("user.post").to_string(), "user.post");
         assert_eq!(
-            QualifiedKey::parse("user.post")
-                .namespace("shop")
-                .to_string(),
+            EffectKey::parse("user.post").namespace("shop").to_string(),
             "shop/user.post"
         );
         assert_eq!(
-            QualifiedKey::parse("ping").namespace("shop").to_string(),
+            EffectKey::parse("ping").namespace("shop").to_string(),
             "shop/ping"
         );
     }
 
     #[test]
     fn serializes_every_part() {
-        let value = serde_json::to_value(QualifiedKey::parse("ping")).unwrap();
+        let value = serde_json::to_value(EffectKey::parse("ping")).unwrap();
         assert_eq!(
             value,
             serde_json::json!({ "namespace": null, "resource": null, "action": "ping" })

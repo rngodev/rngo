@@ -1,6 +1,6 @@
 use jiff::{SignedDuration, Timestamp};
 use rngo::build::*;
-use rngo::{BuildError, Dialect, EffectKey, Simulation, SimulationBuilder};
+use rngo::{BuildError, Dialect, EffectPart, Simulation, SimulationBuilder};
 use serde_json::Value;
 
 fn start() -> Timestamp {
@@ -232,7 +232,7 @@ fn an_effect_without_a_start_is_an_error() {
 
     assert!(errors.iter().any(|e| matches!(
         e,
-        BuildError::Effect { effect, key: EffectKey::Start, .. } if effect == "loose"
+        BuildError::Effect { effect, key: EffectPart::Start, .. } if effect == "loose"
     )));
 }
 
@@ -253,7 +253,7 @@ fn an_effect_without_an_end_or_limit_is_an_error() {
     assert!(matches!(
         errors.as_slice(),
         [BuildError::Effect {
-            key: EffectKey::End,
+            key: EffectPart::End,
             ..
         }]
     ));

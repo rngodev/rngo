@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(first_values(None), first_values(Some(1)));
     }
 
-    fn first_key(key: Option<&str>) -> crate::QualifiedKey {
+    fn first_key(key: Option<&str>) -> crate::EffectKey {
         let mut value = serde_json::json!({
             "start": "2024-01-01",
             "end": "2024-02-01",

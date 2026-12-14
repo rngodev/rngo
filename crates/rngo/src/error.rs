@@ -112,7 +112,7 @@ pub enum BuildError {
     #[non_exhaustive]
     Effect {
         effect: String,
-        key: EffectKey,
+        key: EffectPart,
         message: String,
     },
     #[error("failed to build `{}`: `{message}`", spec_path.join("."))]
@@ -147,7 +147,7 @@ impl BuildError {
     }
 
     /// An error in effect `effect`; `key` is the part of its spec it concerns.
-    pub fn effect(effect: impl Into<String>, key: EffectKey, message: impl Into<String>) -> Self {
+    pub fn effect(effect: impl Into<String>, key: EffectPart, message: impl Into<String>) -> Self {
         BuildError::Effect {
             effect: effect.into(),
             key,
@@ -374,7 +374,7 @@ pub enum SimulationKey {
 /// The part of an effect's spec an error concerns.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum EffectKey {
+pub enum EffectPart {
     /// The effect's `generator`.
     Generator,
     /// The effect's `trigger`.
@@ -389,16 +389,16 @@ pub enum EffectKey {
     Limit,
 }
 
-impl EffectKey {
+impl EffectPart {
     /// The field's name, appended to the effect's path; empty for `Config`, which concerns the effect as a whole.
     fn path_suffix(&self) -> &'static str {
         match self {
-            EffectKey::Generator => ".generator",
-            EffectKey::Trigger => ".trigger",
-            EffectKey::Config => "",
-            EffectKey::Start => ".start",
-            EffectKey::End => ".end",
-            EffectKey::Limit => ".limit",
+            EffectPart::Generator => ".generator",
+            EffectPart::Trigger => ".trigger",
+            EffectPart::Config => "",
+            EffectPart::Start => ".start",
+            EffectPart::End => ".end",
+            EffectPart::Limit => ".limit",
         }
     }
 }
@@ -408,14 +408,14 @@ impl EffectKey {
 #[error("simulation failed at `effects.{effect}{}`: `{message}`", key.path_suffix())]
 pub struct SimulationError {
     effect: String,
-    key: EffectKey,
+    key: EffectPart,
     message: String,
 }
 
 impl SimulationError {
     pub(crate) fn new(
         effect: impl Into<String>,
-        key: EffectKey,
+        key: EffectPart,
         message: impl Into<String>,
     ) -> Self {
         SimulationError {
@@ -431,7 +431,7 @@ impl SimulationError {
     }
 
     /// The part of the effect's spec the error concerns.
-    pub fn key(&self) -> &EffectKey {
+    pub fn key(&self) -> &EffectPart {
         &self.key
     }
 

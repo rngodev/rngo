@@ -1,6 +1,6 @@
 use crate::cel::CelContextExt;
 use crate::error::BuildErrors;
-use crate::{BuildError, EffectKey, SimulationError};
+use crate::{BuildError, EffectPart, SimulationError};
 use cel::{Context, Program, Value};
 use rand::RngExt;
 use rand_pcg::Pcg32;
@@ -36,7 +36,7 @@ impl Iterator for Clock {
             Err(message) => {
                 return Some(Err(SimulationError::new(
                     &self.key,
-                    EffectKey::Trigger,
+                    EffectPart::Trigger,
                     message,
                 )));
             }
@@ -44,7 +44,7 @@ impl Iterator for Clock {
         if rate.is_nan() || rate < 0.0 {
             return Some(Err(SimulationError::new(
                 &self.key,
-                EffectKey::Trigger,
+                EffectPart::Trigger,
                 format!("rate must be a non-negative number, got {rate}"),
             )));
         }
@@ -114,7 +114,7 @@ impl ClockBuilder {
                 let program = Program::compile(&expression).map_err(|e| {
                     vec![BuildError::effect(
                         self.key.clone(),
-                        EffectKey::Trigger,
+                        EffectPart::Trigger,
                         format!(
                             "could not compile expression: {}",
                             e.errors
@@ -136,7 +136,7 @@ impl ClockBuilder {
                     program.execute(&context).map_err(|e| {
                         vec![BuildError::effect(
                             self.key.clone(),
-                            EffectKey::Trigger,
+                            EffectPart::Trigger,
                             format!("could not execute expression: {e}"),
                         )]
                     })?;
@@ -146,7 +146,7 @@ impl ClockBuilder {
                     let value = program.execute(&context).map_err(|e| {
                         vec![BuildError::effect(
                             self.key.clone(),
-                            EffectKey::Trigger,
+                            EffectPart::Trigger,
                             format!("could not execute expression: {e}"),
                         )]
                     })?;
@@ -163,7 +163,7 @@ impl ClockBuilder {
                         None => {
                             return Err(BuildError::effect(
                                 self.key,
-                                EffectKey::Trigger,
+                                EffectPart::Trigger,
                                 format!("rate expression non-numeric: {expression}"),
                             )
                             .into());
@@ -178,7 +178,7 @@ impl ClockBuilder {
         {
             return Err(BuildError::effect(
                 self.key,
-                EffectKey::Trigger,
+                EffectPart::Trigger,
                 format!("rate must be a non-negative number, got {rate}"),
             )
             .into());
@@ -285,7 +285,7 @@ mod tests {
         let mut clock = expression_clock("offset > 0.0 ? 'oops' : 1.0");
         assert!(clock.next().unwrap().is_ok());
         let error = clock.next().unwrap().unwrap_err();
-        assert!(matches!(error.key(), EffectKey::Trigger));
+        assert!(matches!(error.key(), EffectPart::Trigger));
         assert!(error.message().contains("must return a number"));
     }
 

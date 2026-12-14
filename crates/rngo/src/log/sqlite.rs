@@ -1,4 +1,4 @@
-use crate::effect::{Input, QualifiedKey};
+use crate::effect::{EffectKey, Input};
 use crate::log::pool::InputPool;
 use crate::log::{LogReader, LogWriter, Metadata};
 use crate::{Level, LogError, Output, Rng};
@@ -73,11 +73,11 @@ fn row_key(
     namespace: Option<String>,
     resource: Option<String>,
     action: Option<String>,
-) -> QualifiedKey {
+) -> EffectKey {
     let Some(action) = action else {
-        return QualifiedKey::parse(effect);
+        return EffectKey::parse(effect);
     };
-    QualifiedKey {
+    EffectKey {
         namespace,
         resource,
         action,
@@ -628,7 +628,7 @@ mod tests {
     fn stores_and_reads_back_the_qualified_key() {
         let tmp = TempDir::new().unwrap();
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
-        let key = crate::QualifiedKey::parse("user.post").namespace("shop");
+        let key = crate::EffectKey::parse("user.post").namespace("shop");
         log.push_input(
             Input::new(1, "user.post", Timestamp::now(), serde_json::json!(1)).key(key.clone()),
         )
@@ -642,7 +642,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(log.last_for_effect("user.post").unwrap().key, key);
-        assert_eq!(log.last().unwrap().key, crate::QualifiedKey::new("ping"));
+        assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
         let columns = log
             .query("SELECT json_array(namespace, resource, action) FROM inputs WHERE id = 1")
             .unwrap();
@@ -668,7 +668,7 @@ mod tests {
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         assert_eq!(
             log.last_for_effect("user.post").unwrap().key,
-            crate::QualifiedKey::parse("user.post")
+            crate::EffectKey::parse("user.post")
         );
         log.push_input(Input::new(
             2,
@@ -677,7 +677,7 @@ mod tests {
             serde_json::json!(1),
         ))
         .unwrap();
-        assert_eq!(log.last().unwrap().key, crate::QualifiedKey::new("ping"));
+        assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
     }
 
     #[test]
@@ -690,7 +690,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".to_string(),
-            key: crate::QualifiedKey::parse("ping"),
+            key: crate::EffectKey::parse("ping"),
             timestamp,
             data: serde_json::json!(1),
             metadata: vec![],
@@ -716,7 +716,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".to_string(),
-            key: crate::QualifiedKey::parse("ping"),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: serde_json::json!({ "a": 1 }),
             metadata: vec![GeneratorMetadata {
@@ -860,7 +860,7 @@ mod tests {
                 channel: None,
                 id: (i + 1) as u64,
                 effect: "ping".to_string(),
-                key: crate::QualifiedKey::parse("ping"),
+                key: crate::EffectKey::parse("ping"),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],
@@ -892,7 +892,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".to_string(),
-            key: crate::QualifiedKey::parse("ping"),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: serde_json::json!(1),
             metadata: vec![],
@@ -907,7 +907,7 @@ mod tests {
             channel: None,
             id: 2,
             effect: "ping".to_string(),
-            key: crate::QualifiedKey::parse("ping"),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data: serde_json::json!(2),
             metadata: vec![],
@@ -928,7 +928,7 @@ mod tests {
                 channel: None,
                 id: i,
                 effect: effect.to_string(),
-                key: crate::QualifiedKey::parse(effect),
+                key: crate::EffectKey::parse(effect),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],
@@ -958,7 +958,7 @@ mod tests {
                 channel: None,
                 id: i,
                 effect: "a".to_string(),
-                key: crate::QualifiedKey::parse("a"),
+                key: crate::EffectKey::parse("a"),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],
@@ -996,7 +996,7 @@ mod tests {
                 channel: None,
                 id: i,
                 effect: effect.to_string(),
-                key: crate::QualifiedKey::parse(effect),
+                key: crate::EffectKey::parse(effect),
                 timestamp: Timestamp::now(),
                 data: serde_json::json!(i),
                 metadata: vec![],

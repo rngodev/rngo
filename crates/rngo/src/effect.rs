@@ -1,8 +1,8 @@
 pub(crate) mod bound;
 mod clock;
+mod effect_key;
 pub mod generator;
 pub(crate) mod prototype;
-mod qualified_key;
 pub(crate) mod simulation;
 mod spread;
 mod trigger;
@@ -10,7 +10,7 @@ mod trigger;
 use crate::SimulationError;
 use crate::effect::bound::{Bound, BoundKind};
 use crate::effect::prototype::Prototype;
-use crate::error::{BuildError, BuildErrors, EffectKey};
+use crate::error::{BuildError, BuildErrors, EffectPart};
 use crate::log::{LogReader, Metadata};
 use crate::moment::offset_timestamp;
 use clock::Clock;
@@ -25,13 +25,13 @@ use spread::Spread;
 use std::sync::Arc;
 use trigger::{Trigger, TriggerConfig};
 
-pub use qualified_key::QualifiedKey;
+pub use effect_key::EffectKey;
 pub use trigger::TriggerEvent;
 
 #[derive(Debug)]
 pub(crate) struct Effect {
     pub(crate) key: String,
-    qualified_key: QualifiedKey,
+    qualified_key: EffectKey,
     log_reader: Arc<dyn LogReader>,
     trigger: Trigger,
     trigger_config: TriggerConfig,
@@ -156,7 +156,7 @@ pub struct Input {
     pub effect: String,
     /// Its effect's fully qualified key.
     #[serde(default)]
-    pub key: QualifiedKey,
+    pub key: EffectKey,
     pub timestamp: Timestamp,
     pub data: Value,
     pub metadata: Vec<GeneratorMetadata>,
@@ -173,7 +173,7 @@ impl Input {
         let effect = effect.into();
         Input {
             id,
-            key: QualifiedKey::parse(&effect),
+            key: EffectKey::parse(&effect),
             effect,
             timestamp,
             data,
@@ -194,7 +194,7 @@ impl Input {
     }
 
     /// Its effect's fully qualified key.
-    pub fn key(mut self, key: QualifiedKey) -> Self {
+    pub fn key(mut self, key: EffectKey) -> Self {
         self.key = key;
         self
     }
@@ -328,7 +328,7 @@ impl EffectBuilder {
         if self.limit == Some(0) {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Limit,
+                EffectPart::Limit,
                 "limit must be at least 1",
             ));
         }
@@ -339,24 +339,23 @@ impl EffectBuilder {
                 .transpose()
                 .map_err(|e| {
                     errors.extend(e.iter().map(|e| {
-                        BuildError::effect(self.key.clone(), EffectKey::Start, e.message())
+                        BuildError::effect(self.key.clone(), EffectPart::Start, e.message())
                     }))
                 })
                 .ok()
                 .flatten();
-        let own_end = self
-            .end
-            .as_ref()
-            .map(|bound| bound.resolve(now, Some(prototype)))
-            .transpose()
-            .map_err(|e| {
-                errors.extend(
-                    e.iter()
-                        .map(|e| BuildError::effect(self.key.clone(), EffectKey::End, e.message())),
-                )
-            })
-            .ok()
-            .flatten();
+        let own_end =
+            self.end
+                .as_ref()
+                .map(|bound| bound.resolve(now, Some(prototype)))
+                .transpose()
+                .map_err(|e| {
+                    errors.extend(e.iter().map(|e| {
+                        BuildError::effect(self.key.clone(), EffectPart::End, e.message())
+                    }))
+                })
+                .ok()
+                .flatten();
         if !errors.is_empty() {
             return Err(errors.into());
         }
@@ -367,14 +366,14 @@ impl EffectBuilder {
         if start.is_none() {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Start,
+                EffectPart::Start,
                 "start must be set on the effect or its prototype",
             ));
         }
         if end.is_none() && limit.is_none() {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::End,
+                EffectPart::End,
                 "end or limit must be set on the effect or its prototype",
             ));
         }
@@ -383,7 +382,7 @@ impl EffectBuilder {
         {
             errors.push(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Start,
+                EffectPart::Start,
                 "start must be before end",
             ));
         }
@@ -396,7 +395,7 @@ impl EffectBuilder {
                 {
                     errors.push(BuildError::effect(
                         self.key.clone(),
-                        EffectKey::Limit,
+                        EffectPart::Limit,
                         format!(
                             "an effect with no trigger spreads its limit across its window, which must be at least {limit} milliseconds long"
                         ),
@@ -425,7 +424,7 @@ impl EffectBuilder {
         } else {
             Err(BuildError::effect(
                 self.key.clone(),
-                EffectKey::Generator,
+                EffectPart::Generator,
                 "generator was not set",
             )
             .into())
@@ -446,8 +445,8 @@ impl EffectBuilder {
         {
             Ok((generator, trigger)) if errors.is_empty() => Ok(Effect {
                 qualified_key: match namespace {
-                    Some(namespace) => QualifiedKey::parse(&self.key).namespace(namespace),
-                    None => QualifiedKey::parse(&self.key),
+                    Some(namespace) => EffectKey::parse(&self.key).namespace(namespace),
+                    None => EffectKey::parse(&self.key),
                 },
                 key: self.key,
                 log_reader: log_reader.clone(),

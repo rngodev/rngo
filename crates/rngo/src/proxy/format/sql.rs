@@ -143,7 +143,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "user".to_string(),
-            key: crate::QualifiedKey::parse("user"),
+            key: crate::EffectKey::parse("user"),
             timestamp: Timestamp::now(),
             data,
             metadata: vec![],

@@ -149,7 +149,7 @@ mod tests {
             channel: None,
             id: 1,
             effect: "ping".into(),
-            key: crate::QualifiedKey::parse("ping"),
+            key: crate::EffectKey::parse("ping"),
             timestamp: Timestamp::now(),
             data,
             metadata: vec![],

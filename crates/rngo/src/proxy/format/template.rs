@@ -144,7 +144,7 @@ mod tests {
             channel: None,
             id: 7,
             effect: "user".to_string(),
-            key: crate::QualifiedKey::parse("user"),
+            key: crate::EffectKey::parse("user"),
             timestamp: Timestamp::now(),
             data,
             metadata: vec![],
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn exposes_the_effects_qualified_key() {
         let event = Input::new(7, "user.post", Timestamp::now(), json!({}))
-            .key(crate::QualifiedKey::parse("user.post").namespace("shop"));
+            .key(crate::EffectKey::parse("user.post").namespace("shop"));
         let output = TemplateFormat::new(
             "{{effect.qualified}} {{effect.namespace}} {{effect.resource}} {{effect.action}} {{effect.key}}",
         )
