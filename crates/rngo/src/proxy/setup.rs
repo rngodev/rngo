@@ -328,7 +328,7 @@ impl SetupRunner {
                     Err(error) => {
                         self.send_output(
                             &channel,
-                            Level::Error,
+                            Level::Warning,
                             format!("after step {step} failed to start: {error}"),
                             step_tag(Phase::After, step),
                         );
@@ -700,8 +700,9 @@ fn with_tail(message: String, tail: &str) -> String {
     }
 }
 
-/// Logs each non-empty line of `child`'s stdout (info) and stderr (error, kept in `tail`) as an
-/// output on `channel`, tagged with `tag`.
+/// Logs each non-empty line of `child`'s stdout (info) and stderr (warning, kept in `tail`) as an
+/// output on `channel`, tagged with `tag`. Stderr isn't an error level, since many tools log
+/// normal progress there, and a signal counting a channel's errors shouldn't count it.
 fn spawn_readers(
     child: &mut Child,
     tx: &Sender<LogRow>,
@@ -716,7 +717,7 @@ fn spawn_readers(
     if let Some(stderr) = child.stderr.take() {
         readers.push(spawn_reader(
             stderr,
-            Level::Error,
+            Level::Warning,
             tx,
             channel,
             &tag,

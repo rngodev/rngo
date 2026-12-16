@@ -132,7 +132,7 @@ fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() 
         json!({ "setup": {
             "services": {
                 "server": {
-                    "command": format!("{}; echo listening; exec sleep 30", trace.append("service")),
+                    "command": format!("{}; echo listening; echo 'warming up' >&2; exec sleep 30", trace.append("service")),
                     "ready": { "command": trace.has("service") }
                 }
             },
@@ -161,6 +161,16 @@ fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() 
         "truncated".to_string(),
         json!({ "phase": "before", "step": 2 })
     )));
+
+    let stderr_levels: Vec<_> = log
+        .outputs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|o| o.data == "warming up")
+        .map(|o| o.level)
+        .collect();
+    assert_eq!(stderr_levels, [rngo::Level::Warning]);
 
     let rows = log.setup_rows();
     let service = rows.iter().find(|r| r["phase"] == "service").unwrap();

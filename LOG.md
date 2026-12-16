@@ -34,7 +34,7 @@ One row per output a channel reported, such as a line a `stream` command printed
 | `timestamp` | integer | When it was reported (wall clock). |
 | `level` | text | `info`, `warning` or `error`. |
 | `data` | text | The output's text. |
-| `metadata` | JSON | An array of generator metadata, as on `inputs`. A line a channel's setup command printed has one of type `setup`, whose `data` names the command: `{ "phase": "before" \| "after", "step": <n> }` for a step (numbered from 1 in its list) or `{ "phase": "service", "service": <name> }` for a service. |
+| `metadata` | JSON | An array of generator metadata, as on `inputs`. A line a channel's setup command printed (`info` from stdout, `warning` from stderr, so a signal counting a channel's errors doesn't count them) has one of type `setup`, whose `data` names the command: `{ "phase": "before" \| "after", "step": <n> }` for a step (numbered from 1 in its list) or `{ "phase": "service", "service": <name> }` for a service. |
 
 ## `metadata`
 
