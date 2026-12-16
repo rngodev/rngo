@@ -114,11 +114,11 @@ jobs:
           cargo build --manifest-path ../../Cargo.toml -p rngo-cli
           cargo build
 
+      # The spec's api channel waits until the API answers, and its db channel truncates first
       - name: Start the API
         run: |
           mkdir -p logs
           nohup ./target/debug/cms > logs/api.out 2>&1 &
-          curl -sS -o /dev/null --retry 60 --retry-connrefused --retry-delay 1 "$API_BASE_URL/authors"
 
       - name: Run the spec
         run: ../../target/debug/rngo eval

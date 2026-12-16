@@ -128,7 +128,8 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// Returns the spec with scenario `name` patched into every prototype that defines it; errors if no prototype does.
+    /// Returns the spec with scenario `name` patched into every prototype and channel that
+    /// defines it; errors if none does.
     pub fn with_scenario(&self, name: &str) -> Result<Spec, ParseErrors> {
         let mut spec = self.clone();
         let mut found = false;
@@ -143,14 +144,21 @@ impl Spec {
                 }
             }
         }
+        for channel in spec.channels.values_mut() {
+            if let Some(scenario) = channel.scenarios.get(name).cloned() {
+                found = true;
+                if let Some(setup) = scenario.setup {
+                    channel.setup = setup;
+                }
+            }
+        }
         if found {
             Ok(spec)
         } else {
-            Err(
-                ParseError::invalid(format!("no prototype defines scenario \"{name}\""))
-                    .at(["prototypes"])
-                    .into(),
-            )
+            Err(ParseError::invalid(format!(
+                "no prototype or channel defines scenario \"{name}\""
+            ))
+            .into())
         }
     }
 }
@@ -307,8 +315,91 @@ pub struct Channel {
     /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted). Each accepts an optional `format`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
+    /// Commands rngo runs around an eval that sends inputs to this channel: services and `before`
+    /// steps first, then a `ready` check, before any input is sent; `after` steps once it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Setup>,
+    /// Named overrides of `setup`, applied by `rngo eval --scenario`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub scenarios: IndexMap<String, ChannelScenario>,
     #[serde(flatten)]
     pub fields: IndexMap<String, Value>,
+}
+
+/// A channel's setup: what rngo runs before its first input and after the eval.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Setup {
+    /// Long-running processes, by name, started first and stopped when the eval ends.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub services: IndexMap<String, Service>,
+    /// Commands run in order, each to completion, once the services are ready; one that exits
+    /// non-zero stops the eval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
+    /// A check that must pass after the `before` steps, before any input is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<Ready>,
+    /// Commands run in order once the eval ends, however it ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
+/// A long-running process a channel's setup starts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Service {
+    /// The shell command that runs the service.
+    pub command: String,
+    /// The check that must pass before the service counts as started.
+    pub ready: Ready,
+}
+
+/// A readiness check: exactly one of `http` and `command`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Ready {
+    /// A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the
+    /// environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<String>,
+    /// A shell command that must exit zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// How long to keep checking, e.g. `30s` (the default) or `2m`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+}
+
+/// Overrides of a channel's `setup`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ChannelScenario {
+    /// Replaces the channel's setup; `null` removes it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Setup>"))]
+    pub setup: Option<Option<Setup>>,
+}
+
+/// Deserializes a field that is present, even as `null`, as `Some`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

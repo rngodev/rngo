@@ -30,11 +30,11 @@ One row per output a channel reported, such as a line a `stream` command printed
 | Column | Type | |
 |---|---|---|
 | `channel` | text | The key of the channel that reported it. |
-| `input_id` | integer or null | The input it answers, or null for output reported outside a send (such as a `stream` command's later lines). |
+| `input_id` | integer or null | The input it answers, or null for output reported outside a send (such as a `stream` command's later lines, or a setup command's). |
 | `timestamp` | integer | When it was reported (wall clock). |
 | `level` | text | `info`, `warning` or `error`. |
 | `data` | text | The output's text. |
-| `metadata` | JSON | An array of generator metadata, as on `inputs`. |
+| `metadata` | JSON | An array of generator metadata, as on `inputs`. A line a channel's setup command printed (`info` from stdout, `warning` from stderr, so a signal counting a channel's errors doesn't count them) has one of type `setup`, whose `data` names the command: `{ "phase": "before" \| "after", "step": <n> }` for a step (numbered from 1 in its list) or `{ "phase": "service", "service": <name> }` for a service. |
 
 ## `metadata`
 
@@ -67,6 +67,20 @@ These types are part of the contract:
   batches-loaded:
     type: sql
     query: SELECT count(*) FROM metadata WHERE type = 'batch' AND (data ->> 'exit_status') IS NOT 0
+    expect: result == 0
+  ```
+- `setup`: one per command a channel's setup ran. `segment` is the channel key. `data` is `{ "channel", "phase", "command", "started_at", "ended_at", "exit_status" }`, plus `step` (its number in its list, from 1) for a `before` or `after` step, or `service` (its name) and `stopped` for a service:
+  - `phase`: `before`, `after` or `service`.
+  - `started_at` / `ended_at`: wall-clock milliseconds when it started and exited.
+  - `exit_status`: its exit code, or null if a signal ended it (as when rngo stops a service).
+  - `stopped`: true when rngo stopped the service as the eval ended; false when it exited on its own first.
+
+  A step that never started has no row, and a second Ctrl-C can leave a service without one. To check that no service died mid-eval:
+
+  ```yaml
+  services-stayed-up:
+    type: sql
+    query: SELECT count(*) FROM metadata WHERE type = 'setup' AND data ->> 'phase' = 'service' AND data ->> 'stopped' = 'false'
     expect: result == 0
   ```
 - `signal`: one per signal, written by the audit. `data` is `{ "key": <signal key>, "status": "success", "value": <query result>, "eval": { "expectation": <expect>, "passed": <bool> } | null }`, or `{ "key": <signal key>, "status": "error", "error": <message> }`.

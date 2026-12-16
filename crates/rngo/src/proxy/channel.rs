@@ -172,7 +172,7 @@ pub(crate) fn render(
 /// Builds a process that runs `command` through the platform shell: `sh -c` on Unix, `cmd /C` on
 /// Windows (so on Windows, commands are `cmd` syntax). It is placed in its own process group, so a
 /// terminal Ctrl-C reaches rngo but not its channel subprocesses.
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     #[cfg(unix)]
     {
         let mut cmd = Command::new("sh");
@@ -197,7 +197,7 @@ fn shell(command: &str) -> Command {
 pub(crate) struct StderrTail(Arc<Mutex<VecDeque<String>>>);
 
 impl StderrTail {
-    fn push(&self, line: &str) {
+    pub(crate) fn push(&self, line: &str) {
         if let Ok(mut tail) = self.0.lock() {
             if tail.len() == STDERR_TAIL_LINES {
                 tail.pop_front();
@@ -257,7 +257,7 @@ fn spawn_readers(
 
 /// Joins reader threads that finish within a short grace period and abandons the rest, such as
 /// one stuck on a pipe an orphaned grandchild keeps open.
-fn join_readers(readers: &mut Vec<JoinHandle<()>>) {
+pub(crate) fn join_readers(readers: &mut Vec<JoinHandle<()>>) {
     let deadline = Instant::now() + READER_JOIN_GRACE;
     for handle in readers.drain(..) {
         while !handle.is_finished() && Instant::now() < deadline {

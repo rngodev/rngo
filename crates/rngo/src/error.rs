@@ -129,6 +129,10 @@ pub enum BuildError {
     #[error("failed to build channel `{channel}`: `{message}`")]
     #[non_exhaustive]
     Channel { channel: String, message: String },
+    /// A channel's setup failed before the proxy could send anything.
+    #[error("setup of channel `{channel}` failed: {message}")]
+    #[non_exhaustive]
+    Setup { channel: String, message: String },
     #[error("failed to build signal `{signal}`: `{message}`")]
     #[non_exhaustive]
     Signal { signal: String, message: String },
@@ -220,6 +224,7 @@ impl BuildError {
             | BuildError::Generator { message, .. }
             | BuildError::Proxy { message }
             | BuildError::Channel { message, .. }
+            | BuildError::Setup { message, .. }
             | BuildError::Signal { message, .. }
             | BuildError::Audit { message } => message,
         }

@@ -1,13 +1,15 @@
 pub mod channel;
 pub mod format;
 pub(crate) mod output;
+pub mod setup;
 mod stop;
 
-use crate::error::BuildErrors;
+use crate::error::{BuildError, BuildErrors};
 use crate::{Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
 use channel::{Channel, ChannelBuildContext, ChannelBuilder, SendContext};
 use jiff::Timestamp;
 use output::{LogRow, OutputSender};
+use setup::{OnSetup, Setup, SetupReport, SetupRunner};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,6 +31,7 @@ pub struct Proxy {
     last_channel: Option<String>,
     started: bool,
     finished: bool,
+    setup: SetupRunner,
 }
 
 impl Proxy {
@@ -133,8 +136,10 @@ impl Proxy {
         }
     }
 
-    /// Records the `simulation_end` timing (if anything was sent) and finishes every channel,
-    /// returning the first channel error once all have finished and their outputs are logged.
+    /// Records the `simulation_end` timing (if anything was sent), finishes every channel, then
+    /// tears down the channels' setups (stopping services and running `after` steps), returning
+    /// the first channel error once all that is done and the outputs are logged. What went wrong
+    /// in setup meanwhile is in [`Proxy::setup_report`].
     pub fn finish(&mut self) -> Result<(), ProxyError> {
         if self.started && !self.finished {
             self.finished = true;
@@ -152,7 +157,15 @@ impl Proxy {
             }
         }
         self.drain_outputs()?;
+        self.setup.teardown();
+        self.drain_outputs()?;
         failure.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    /// Services that exited on their own and `after` steps that failed; complete once
+    /// [`Proxy::finish`] has returned.
+    pub fn setup_report(&self) -> &SetupReport {
+        self.setup.report()
     }
 
     fn record_timing(&self, key: &str) -> Result<(), LogError> {
@@ -174,11 +187,20 @@ impl Proxy {
     }
 }
 
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.setup.teardown();
+        let _ = self.drain_outputs();
+    }
+}
+
 pub struct ProxyBuilder {
     log_writer: Option<Arc<dyn LogWriter>>,
     channel_builders: Vec<(String, Box<dyn ChannelBuilder>)>,
+    setups: Vec<(String, Setup)>,
     realtime: bool,
     on_wait: Option<OnWait>,
+    on_setup: Option<OnSetup>,
     stop: StopHandle,
     dir: Option<PathBuf>,
 }
@@ -188,9 +210,11 @@ impl ProxyBuilder {
         Self {
             log_writer: None,
             channel_builders: vec![],
+            setups: vec![],
             dir: None,
             realtime: false,
             on_wait: None,
+            on_setup: None,
             stop: StopHandle::new(),
         }
     }
@@ -220,6 +244,12 @@ impl ProxyBuilder {
         self
     }
 
+    /// Called with a one-line description of each thing a setup starts, e.g. to show progress.
+    pub fn on_setup(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
+        self.on_setup = Some(Box::new(f));
+        self
+    }
+
     /// Uses `handle` to stop the built proxy, so it can be shared before the proxy exists.
     pub fn stop_handle(mut self, handle: StopHandle) -> Self {
         self.stop = handle;
@@ -236,30 +266,72 @@ impl ProxyBuilder {
         self
     }
 
-    pub fn build(self) -> Result<Proxy, BuildErrors> {
+    /// Gives the channel under `key` a setup, which `build` runs (channels in key order) before
+    /// building any channel, and [`Proxy::finish`] tears down.
+    pub fn setup(mut self, key: impl Into<String>, setup: Setup) -> Self {
+        self.setups.push((key.into(), setup));
+        self
+    }
+
+    /// Runs the channels' setups, then builds the channels. If either fails, tears down what setup
+    /// started (logging its outputs) before returning the errors.
+    pub fn build(mut self) -> Result<Proxy, BuildErrors> {
         let mut errors = vec![];
         let mut channels = HashMap::new();
         let (output_tx, output_rx) = mpsc::channel::<LogRow>();
 
         let log_writer = self
             .log_writer
+            .take()
             .unwrap_or_else(|| Arc::new(SimpleLog::new()));
 
-        for (key, channel_builder) in self.channel_builders {
-            let outputs = OutputSender::new(&key, output_tx.clone());
+        for (key, _) in &self.setups {
+            if !self
+                .channel_builders
+                .iter()
+                .any(|(channel, _)| channel == key)
+            {
+                errors.push(BuildError::proxy(format!(
+                    "setup for unknown channel `{key}`"
+                )));
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors.into());
+        }
 
-            let context = ChannelBuildContext::new(&key, outputs)
-                .with_dir(self.dir.as_deref())
-                .with_realtime(self.realtime);
-            match channel_builder.build(context) {
-                Ok(channel) => {
-                    channels.insert(key, channel);
-                }
-                Err(e) => errors.extend(e),
-            };
+        let mut setup =
+            SetupRunner::new(output_tx.clone(), self.stop.clone(), self.on_setup.take());
+        let mut setups = std::mem::take(&mut self.setups);
+        setups.sort_by(|a, b| a.0.cmp(&b.0));
+        for (key, channel_setup) in setups {
+            if let Err(error) = setup.run(&key, channel_setup) {
+                errors.push(error);
+                break;
+            }
+        }
+        drain(&output_rx, log_writer.as_ref());
+
+        if errors.is_empty() {
+            for (key, channel_builder) in std::mem::take(&mut self.channel_builders) {
+                let outputs = OutputSender::new(&key, output_tx.clone());
+
+                let context = ChannelBuildContext::new(&key, outputs)
+                    .with_dir(self.dir.as_deref())
+                    .with_realtime(self.realtime);
+                match channel_builder.build(context) {
+                    Ok(channel) => {
+                        channels.insert(key, channel);
+                    }
+                    Err(e) => errors.extend(e),
+                };
+            }
         }
 
         if !errors.is_empty() {
+            setup.teardown();
+            drop(output_tx);
+            drain(&output_rx, log_writer.as_ref());
             return Err(errors.into());
         }
 
@@ -273,7 +345,19 @@ impl ProxyBuilder {
             last_channel: None,
             started: false,
             finished: false,
+            setup,
         })
+    }
+}
+
+/// Logs every row waiting on `rx`, ignoring log errors: it runs on failure paths that already
+/// have an error to return.
+fn drain(rx: &Receiver<LogRow>, log_writer: &dyn LogWriter) {
+    while let Ok(row) = rx.try_recv() {
+        let _ = match row {
+            LogRow::Output(output) => log_writer.push_output(output),
+            LogRow::Metadata(metadata) => log_writer.push_metadata(metadata),
+        };
     }
 }
 

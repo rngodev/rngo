@@ -91,11 +91,27 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         });
     }
 
-    let mut proxy = proxy_builder
+    let progress = writer.clone();
+    let built = proxy_builder
         .log_writer(writer.clone())
         .stop_handle(stop.clone())
         .dir(&eval_dir)
-        .build()?;
+        .on_setup(move |message| {
+            progress.notice(
+                &style(format!("setup: {message}"))
+                    .dim()
+                    .for_stderr()
+                    .to_string(),
+            );
+        })
+        .build();
+    let mut proxy = match built {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            sqlite_log.commit()?;
+            return Err(error.into());
+        }
+    };
 
     let mut failure: Option<Box<dyn Error>> = None;
     let mut sent: u64 = 0;
@@ -128,6 +144,22 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         failure.get_or_insert(error.into());
     }
     writer.finish();
+
+    let setup_report = proxy.setup_report().clone();
+    for step in &setup_report.failed_steps {
+        let status = step
+            .exit_status
+            .map_or("didn't run to an exit code".to_string(), |code| {
+                format!("exited with code {code}")
+            });
+        eprintln!(
+            "{} after step {} of channel `{}` (`{}`) {status}",
+            style("warning:").yellow().for_stderr(),
+            step.step,
+            step.channel,
+            step.command,
+        );
+    }
 
     if let Some(error) = failure {
         sqlite_log.commit()?;
@@ -173,7 +205,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         }
     }
 
-    Ok(audit_report.passed() && !stop.is_stopped())
+    Ok(audit_report.passed() && !stop.is_stopped() && setup_report.exited_services.is_empty())
 }
 
 /// Reads a YAML file that must hold a mapping, naming the file in any error.
@@ -367,12 +399,14 @@ fn file_name(path: &Path) -> Result<String, Box<dyn Error>> {
         .to_string())
 }
 
-/// Replaces every channel with a `stdout` one that keeps only its `format`.
+/// Replaces every channel with a `stdout` one that keeps only its `format`, so no setup runs.
 fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
     let mut spec = spec.clone();
     for channel in spec.channels.values_mut() {
         let format = channel.fields.get("format").cloned();
         channel.kind = Some("stdout".into());
+        channel.setup = None;
+        channel.scenarios.clear();
         channel.fields.clear();
         channel
             .fields

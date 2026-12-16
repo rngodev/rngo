@@ -26,5 +26,5 @@ pub use error::{
 };
 pub use log::{LogReader, LogWriter, Metadata, SimpleLog, SqliteLog};
 pub use proxy::output::{Level, Output};
-pub use proxy::{Proxy, ProxyBuilder, StopHandle, channel, format};
+pub use proxy::{Proxy, ProxyBuilder, StopHandle, channel, format, setup};
 pub use rng::Rng;
