@@ -4,6 +4,7 @@ use super::{
 };
 use crate::effect::generator::{
     GeneratorEdge, GeneratorEdgeKind, GeneratorMetadata, GeneratorParseVisitor, GeneratorParser,
+    InputReference,
 };
 use crate::error::{BuildErrors, ParseErrors};
 use crate::spec;
@@ -85,6 +86,7 @@ impl Generator for Array {
         let mut arr = Vec::with_capacity(count);
         let mut complete = true;
         let mut metadata: Vec<GeneratorMetadata> = Vec::new();
+        let mut references: Vec<InputReference> = Vec::new();
 
         for i in 0..count {
             let result = self.items.next(context);
@@ -99,11 +101,17 @@ impl Generator for Array {
                 result_metadata.prefix_attribute(JsonPointerPart::Index(i as u32));
                 metadata.push(result_metadata)
             }
+
+            references.extend(result.references);
         }
 
         let value = if complete { Some(arr.into()) } else { None };
 
-        GeneratorResult { value, metadata }
+        GeneratorResult {
+            value,
+            metadata,
+            references,
+        }
     }
 }
 

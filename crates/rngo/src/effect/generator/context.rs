@@ -29,6 +29,7 @@ impl Generator for Context {
                     Ok(value) => GeneratorResult {
                         value: Some(value),
                         metadata: vec![],
+                        references: vec![],
                     },
                     Err(e) => error_result(e.to_string()),
                 },
@@ -37,10 +38,12 @@ impl Generator for Context {
             ContextPath::SimOffset => GeneratorResult {
                 value: Some((context.trigger.sim_offset as f64 / 1000.0).into()),
                 metadata: vec![],
+                references: vec![],
             },
             ContextPath::SimStart => GeneratorResult {
                 value: Some(context.origin.to_string().into()),
                 metadata: vec![],
+                references: vec![],
             },
             ContextPath::ClockNow => {
                 let now = offset_timestamp(
@@ -50,6 +53,7 @@ impl Generator for Context {
                 GeneratorResult {
                     value: Some(now.to_string().into()),
                     metadata: vec![],
+                    references: vec![],
                 }
             }
         }
@@ -62,6 +66,7 @@ fn error_result(message: impl Into<String>) -> GeneratorResult {
         metadata: vec![
             GeneratorMetadata::new("error").data(serde_json::json!({ "message": message.into() })),
         ],
+        references: vec![],
     }
 }
 

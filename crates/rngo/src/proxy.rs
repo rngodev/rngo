@@ -476,6 +476,7 @@ mod tests {
             data: json!(null),
             metadata: vec![],
             channel: Some("logger".into()),
+            references: vec![],
         }
     }
 

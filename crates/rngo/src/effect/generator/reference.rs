@@ -2,7 +2,9 @@ use super::{
     Generator, GeneratorBuildVisitor, GeneratorBuilder, GeneratorContext, GeneratorResult,
 };
 use crate::Rng;
-use crate::effect::generator::{GeneratorMetadata, GeneratorParseVisitor, GeneratorParser};
+use crate::effect::generator::{
+    GeneratorMetadata, GeneratorParseVisitor, GeneratorParser, InputReference,
+};
 use crate::error::{BuildErrors, ParseErrors};
 use crate::log::LogReader;
 use std::sync::Arc;
@@ -17,6 +19,7 @@ pub enum Cursor {
 pub(crate) struct Reference {
     log_reader: Arc<dyn LogReader>,
     key: String,
+    path: String,
     cursor: Cursor,
     unique_cursor: Option<String>,
     rng: Rng,
@@ -50,14 +53,9 @@ impl Generator for Reference {
         };
 
         match sampled {
-            Some(input_event) => GeneratorResult {
-                value: Some(input_event.data.clone()),
-                metadata: input_event.metadata.clone(),
-            },
-            None => GeneratorResult {
-                value: None,
-                metadata: vec![GeneratorMetadata::new("skipped")],
-            },
+            Some(input) => GeneratorResult::from(input.data.clone())
+                .references(vec![InputReference::new(self.path.clone(), input.id)]),
+            None => GeneratorResult::skip().metadata(vec![GeneratorMetadata::new("skipped")]),
         }
     }
 }
@@ -91,6 +89,7 @@ impl GeneratorBuilder for ReferenceBuilder {
             Ok(Box::new(Reference {
                 log_reader: visitor.log_reader.clone(),
                 key,
+                path: visitor.reference_path(),
                 cursor: self.cursor,
                 unique_cursor,
                 rng: visitor.rng(),

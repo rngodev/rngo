@@ -4,6 +4,7 @@ use super::{
 use crate::cel::{CelContextExt, json_to_cel};
 use crate::effect::generator::{
     GeneratorEdge, GeneratorEdgeKind, GeneratorMetadata, GeneratorParseVisitor, GeneratorParser,
+    InputReference,
 };
 use crate::error::{BuildErrors, ParseErrors};
 use crate::spec;
@@ -37,6 +38,7 @@ impl Generator for Function {
 
         let mut complete = true;
         let mut metadata: Vec<GeneratorMetadata> = Vec::new();
+        let mut references: Vec<InputReference> = Vec::new();
 
         for (key, generator) in &mut self.variables {
             let result = generator.next(context);
@@ -51,12 +53,15 @@ impl Generator for Function {
                 result_metadata.prefix_attribute(key.clone().into());
                 metadata.push(result_metadata)
             }
+
+            references.extend(result.references);
         }
 
         if !complete {
             return GeneratorResult {
                 value: None,
                 metadata,
+                references,
             };
         }
 
@@ -64,6 +69,7 @@ impl Generator for Function {
             Ok(result) => GeneratorResult {
                 value: Some(cel_to_json(result)),
                 metadata,
+                references,
             },
             Err(e) => {
                 metadata.push(
@@ -73,6 +79,7 @@ impl Generator for Function {
                 GeneratorResult {
                     value: None,
                     metadata,
+                    references,
                 }
             }
         }

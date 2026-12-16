@@ -16,6 +16,7 @@ use crate::moment::offset_timestamp;
 use clock::Clock;
 use generator::{
     Generator, GeneratorBuildVisitor, GeneratorBuilder, GeneratorContext, GeneratorMetadata,
+    InputReference,
 };
 use jiff::{SignedDuration, Timestamp};
 use multi_try::MultiTry;
@@ -117,6 +118,7 @@ impl Iterator for Effect {
                 data,
                 metadata: result.metadata,
                 channel: self.channel.clone(),
+                references: result.references,
             })))
         } else {
             Some(Ok(Step::Skipped(SkippedInput {
@@ -165,10 +167,14 @@ pub struct Input {
     /// [`SqliteLog`](crate::SqliteLog) have none.
     #[serde(skip)]
     pub channel: Option<String>,
+    /// The earlier inputs its generator sampled. [`SqliteLog`](crate::SqliteLog) stores them in its
+    /// `references` table, so they are never serialized, and inputs read back from it have none.
+    #[serde(skip)]
+    pub references: Vec<InputReference>,
 }
 
 impl Input {
-    /// Input `id` from effect `effect`, keyed by the effect's name with no namespace, with no metadata and no channel.
+    /// Input `id` from effect `effect`, keyed by the effect's name with no namespace, with no metadata, channel or references.
     pub fn new(id: u64, effect: impl Into<String>, timestamp: Timestamp, data: Value) -> Self {
         let effect = effect.into();
         Input {
@@ -179,11 +185,18 @@ impl Input {
             data,
             metadata: vec![],
             channel: None,
+            references: vec![],
         }
     }
 
     pub fn metadata(mut self, metadata: Vec<GeneratorMetadata>) -> Self {
         self.metadata = metadata;
+        self
+    }
+
+    /// The earlier inputs its generator sampled.
+    pub fn references(mut self, references: Vec<InputReference>) -> Self {
+        self.references = references;
         self
     }
 
@@ -560,11 +573,13 @@ mod tests {
                         attribute: None,
                         data: None,
                     }],
+                    references: vec![],
                 }
             } else {
                 GeneratorResult {
                     value: Some(serde_json::Value::Null),
                     metadata: vec![],
+                    references: vec![],
                 }
             }
         }
