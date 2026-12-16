@@ -4,12 +4,48 @@
       "additionalProperties": true,
       "description": "Where inputs are delivered: a `type` plus that type's own fields.",
       "properties": {
+        "scenarios": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ChannelScenario"
+          },
+          "description": "Named overrides of `setup`, applied by `rngo eval --scenario`.",
+          "type": "object"
+        },
+        "setup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Setup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Commands rngo runs around an eval that sends inputs to this channel: services and `before`\nsteps first, then a `ready` check, before any input is sent; `after` steps once it ends."
+        },
         "type": {
           "description": "The channel type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted). Each accepts an optional `format`.",
           "type": [
             "string",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "ChannelScenario": {
+      "additionalProperties": false,
+      "description": "Overrides of a channel's `setup`.",
+      "properties": {
+        "setup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Setup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces the channel's setup; `null` removes it."
         }
       },
       "type": "object"
@@ -143,6 +179,34 @@
       },
       "type": "object"
     },
+    "Ready": {
+      "additionalProperties": false,
+      "description": "A readiness check: exactly one of `http` and `command`.",
+      "properties": {
+        "command": {
+          "description": "A shell command that must exit zero.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "http": {
+          "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Scenario": {
       "additionalProperties": false,
       "description": "Overrides of a prototype's `start` and `end`.",
@@ -158,6 +222,64 @@
             "string",
             "null"
           ]
+        }
+      },
+      "type": "object"
+    },
+    "Service": {
+      "additionalProperties": false,
+      "description": "A long-running process a channel's setup starts.",
+      "properties": {
+        "command": {
+          "description": "The shell command that runs the service.",
+          "type": "string"
+        },
+        "ready": {
+          "$ref": "#/$defs/Ready",
+          "description": "The check that must pass before the service counts as started."
+        }
+      },
+      "required": [
+        "command",
+        "ready"
+      ],
+      "type": "object"
+    },
+    "Setup": {
+      "additionalProperties": false,
+      "description": "A channel's setup: what rngo runs before its first input and after the eval.",
+      "properties": {
+        "after": {
+          "description": "Commands run in order once the eval ends, however it ends.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "before": {
+          "description": "Commands run in order, each to completion, once the services are ready; one that exits\nnon-zero stops the eval.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ready"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A check that must pass after the `before` steps, before any input is sent."
+        },
+        "services": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Service"
+          },
+          "description": "Long-running processes, by name, started first and stopped when the eval ends.",
+          "type": "object"
         }
       },
       "type": "object"

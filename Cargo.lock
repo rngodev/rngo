@@ -1623,6 +1623,7 @@ dependencies = [
  "handlebars",
  "indexmap",
  "jiff",
+ "libc",
  "multi_try",
  "pastey",
  "rand",
@@ -1637,6 +1638,7 @@ dependencies = [
  "serde_path_to_error",
  "tempfile",
  "thiserror",
+ "ureq",
 ]
 
 [[package]]

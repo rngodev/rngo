@@ -8,8 +8,9 @@ use crate::error::{ParseError, ParseErrors};
 use crate::moment::Moment;
 use crate::proxy::channel::{ChannelBuilder, ChannelParseContext, ChannelParser};
 use crate::proxy::format::FormatParser;
-use crate::proxy::{Proxy, ProxyBuilder};
+use crate::proxy::{Proxy, ProxyBuilder, setup};
 use crate::spec::{self, Spec};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub struct Dialect {
@@ -278,8 +279,21 @@ impl Dialect {
         }
 
         let formats = ChannelParseContext::new(&self.format_parsers, spec);
+        let used = used_channels(spec);
 
         for (key, channel) in &spec.channels {
+            if let Some(channel_setup) = &channel.setup {
+                match setup::parse(channel_setup) {
+                    Ok(parsed) if used.contains(key.as_str()) => {
+                        proxy_builder = proxy_builder.setup(key.clone(), parsed);
+                    }
+                    Ok(_) => {}
+                    Err(e) => errors.extend(
+                        e.into_iter()
+                            .map(|e| e.prefixed(&["channels", key, "setup"])),
+                    ),
+                }
+            }
             if channel.fields.contains_key("target") {
                 errors.push(
                     ParseError::invalid(
@@ -381,6 +395,22 @@ impl Dialect {
             .into()),
         }
     }
+}
+
+/// The channels some effect sends to: its own `channel`, else its prototype's.
+fn used_channels(spec: &Spec) -> HashSet<&str> {
+    spec.effects
+        .values()
+        .filter_map(|effect| {
+            effect.channel.as_deref().or_else(|| {
+                effect
+                    .prototype
+                    .as_ref()
+                    .and_then(|name| spec.prototypes.get(name))
+                    .and_then(|prototype| prototype.channel.as_deref())
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

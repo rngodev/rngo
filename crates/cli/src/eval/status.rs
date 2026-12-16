@@ -49,6 +49,22 @@ impl StatusWriter {
         self.render(&mut display, true);
     }
 
+    /// Prints `line` above the status, which is redrawn below it.
+    pub fn notice(&self, line: &str) {
+        let mut display = self.display();
+        if self.term.is_term() {
+            let _ = self.term.clear_last_lines(display.rendered_lines);
+            display.rendered_lines = 0;
+            let _ = self.term.write_line(line);
+            if display.last_render.is_some() {
+                display.dirty = true;
+                self.render(&mut display, true);
+            }
+        } else {
+            eprintln!("{line}");
+        }
+    }
+
     /// Shows that the eval is waiting for an input due at `until`, until that time passes.
     pub fn wait(&self, until: Timestamp) {
         let mut display = self.display();
@@ -124,6 +140,32 @@ fn channel_line(channel: &str, inputs: u64, outputs: u64) -> String {
     )
 }
 
+/// Whether a channel's setup, not the channel itself, reported `output`.
+fn is_setup(output: &Output) -> bool {
+    output
+        .metadata
+        .iter()
+        .any(|metadata| metadata.kind == "setup")
+}
+
+/// A line reporting a service that exited on its own, if `metadata` records one.
+fn service_exit(metadata: &Metadata) -> Option<String> {
+    let data = metadata.data.as_ref()?;
+    if metadata.kind != "setup" || data["phase"] != "service" || data["stopped"] != false {
+        return None;
+    }
+    let status = match data["exit_status"].as_i64() {
+        Some(code) => format!("exit code {code}"),
+        None => "a signal".to_string(),
+    };
+    Some(format!(
+        "{} service `{}` of channel `{}` exited with {status}",
+        style("warning:").yellow().for_stderr(),
+        data["service"].as_str().unwrap_or_default(),
+        data["channel"].as_str().unwrap_or_default(),
+    ))
+}
+
 fn format_time(timestamp: Timestamp) -> String {
     timestamp
         .to_zoned(TimeZone::UTC)
@@ -164,7 +206,7 @@ impl LogWriter for StatusWriter {
     }
 
     fn push_output(&self, output: Output) -> Result<(), LogError> {
-        {
+        if !is_setup(&output) {
             let mut display = self.display();
             display
                 .stats
@@ -178,6 +220,9 @@ impl LogWriter for StatusWriter {
     }
 
     fn push_metadata(&self, metadata: Metadata) -> Result<(), LogError> {
+        if let Some(line) = service_exit(&metadata) {
+            self.notice(&line);
+        }
         self.render(&mut self.display(), false);
         self.child.push_metadata(metadata)
     }

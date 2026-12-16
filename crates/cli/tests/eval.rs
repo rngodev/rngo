@@ -1636,7 +1636,11 @@ fn unknown_scenario_is_an_error() {
         },
     )
     .unwrap_err();
-    assert!(error.to_string().contains("no prototype defines scenario"));
+    assert!(
+        error
+            .to_string()
+            .contains("no prototype or channel defines scenario")
+    );
 }
 
 #[test]
@@ -2031,4 +2035,206 @@ fn nested_effect_subdirectories_are_an_error_naming_the_file() {
         message.contains(&format!("v2{}ping.yml", std::path::MAIN_SEPARATOR)),
         "{message}"
     );
+}
+
+/// A spec whose `ping` effect sends one input to channel `db`, an `exec` channel with `setup`.
+fn write_setup_fixture(base: &Path, setup: serde_json::Value) {
+    fs::create_dir_all(base.join(".rngo/channels")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "seed": 1,
+            "start": "2024-01-01",
+            "end": "2024-01-02",
+            "effects": {
+                "ping": {
+                    "channel": "db",
+                    "limit": 1,
+                    "generator": { "type": "constant", "value": "true" }
+                }
+            }
+        }),
+    );
+    write_yaml(
+        base.join(".rngo/channels/db.yml"),
+        &json!({ "type": "exec", "setup": setup }),
+    );
+}
+
+fn setup_rows(base: &Path) -> Vec<serde_json::Value> {
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT data FROM metadata WHERE type = 'setup' ORDER BY rowid")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|data| serde_json::from_str(&data.unwrap()).unwrap())
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_runs_around_the_eval_and_its_output_is_logged() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let trace = base.join("trace");
+    write_setup_fixture(
+        base,
+        json!({
+            "before": [format!("echo truncating; {}", echo_to("before", &trace))],
+            "after": [echo_to("after", &trace)]
+        }),
+    );
+
+    assert!(eval(Some(base), EvalOptions::default()).unwrap());
+
+    assert_eq!(fs::read_to_string(&trace).unwrap(), "before\nafter\n");
+    let phases: Vec<_> = setup_rows(base)
+        .iter()
+        .map(|row| row["phase"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(phases, ["before", "after"]);
+
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let (channel, input_id): (String, Option<i64>) = connection
+        .query_row(
+            "SELECT channel, input_id FROM outputs WHERE data = 'truncating'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(channel, "db");
+    assert_eq!(input_id, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(
+        base,
+        json!({ "before": ["echo 'no database' >&2; exit 1"] }),
+    );
+
+    let error = eval(Some(base), EvalOptions::default())
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("setup of channel `db` failed"), "{error}");
+    assert!(error.contains("no database"), "{error}");
+    assert_eq!(setup_rows(base)[0]["exit_status"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let ready = base.join("ready");
+    write_setup_fixture(
+        base,
+        json!({
+            "services": {
+                "server": {
+                    "command": format!("touch {}; exit 3", ready.display()),
+                    "ready": { "command": format!("test -f {}", ready.display()) }
+                }
+            },
+            "ready": { "command": "sleep 0.3" }
+        }),
+    );
+
+    assert!(!eval(Some(base), EvalOptions::default()).unwrap());
+    let service = setup_rows(base)
+        .into_iter()
+        .find(|row| row["phase"] == "service")
+        .unwrap();
+    assert_eq!(service["stopped"], false);
+    assert_eq!(service["exit_status"], 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_after_step_does_not_fail_the_eval() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(base, json!({ "after": ["exit 1"] }));
+
+    assert!(eval(Some(base), EvalOptions::default()).unwrap());
+}
+
+#[test]
+fn stdout_runs_no_setup() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let trace = base.join("trace");
+    write_setup_fixture(
+        base,
+        json!({ "before": [echo_to("before", &trace)], "after": [echo_to("after", &trace)] }),
+    );
+
+    eval(
+        Some(base),
+        EvalOptions {
+            stdout: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(!trace.exists());
+}
+
+#[test]
+fn dry_run_reports_malformed_setup_without_running_any() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let trace = base.join("trace");
+    write_setup_fixture(
+        base,
+        json!({ "before": [echo_to("before", &trace)], "ready": { "timeout": "30s" } }),
+    );
+
+    let error = eval(
+        Some(base),
+        EvalOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(error.contains("channels.db.setup.ready"), "{error}");
+    assert!(!trace.exists());
+}
+
+#[test]
+fn a_scenario_can_remove_a_channels_setup() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let trace = base.join("trace");
+    fs::create_dir_all(base.join(".rngo/channels")).unwrap();
+    write_setup_fixture(base, json!({ "before": [echo_to("before", &trace)] }));
+    write_yaml(
+        base.join(".rngo/channels/db.yml"),
+        &json!({
+            "type": "exec",
+            "setup": { "before": [echo_to("before", &trace)] },
+            "scenarios": { "ci": { "setup": null } }
+        }),
+    );
+
+    eval(
+        Some(base),
+        EvalOptions {
+            scenario: Some("ci".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(!trace.exists());
 }

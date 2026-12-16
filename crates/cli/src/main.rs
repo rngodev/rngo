@@ -76,6 +76,7 @@ fn stop_on_interrupt() -> StopHandle {
     let handler_stop = stop.clone();
     let installed = ctrlc::set_handler(move || {
         if handler_stop.is_stopped() {
+            handler_stop.kill_processes();
             std::process::exit(130);
         }
         handler_stop.stop();
