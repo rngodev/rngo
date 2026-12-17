@@ -66,6 +66,10 @@ impl ChannelBuilder for StdoutBuilder {
             format: super::build_format(self.format, &context)?,
         }))
     }
+
+    fn answers_inputs(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct StdoutParser {}

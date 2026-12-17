@@ -20,6 +20,7 @@ pub use json_pointer::{JsonPointer, JsonPointerPart};
 pub(crate) use number::Number;
 pub(crate) use object::Object;
 pub(crate) use reference::Reference;
+pub use reference::{Cursor, OutputParse, OutputSelect};
 pub(crate) use select::Select;
 pub(crate) use string::Str;
 

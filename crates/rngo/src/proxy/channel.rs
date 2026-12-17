@@ -76,6 +76,12 @@ pub trait ChannelBuilder: Send {
         self: Box<Self>,
         context: ChannelBuildContext,
     ) -> Result<Box<dyn Channel>, BuildErrors>;
+
+    /// Whether the channel can report outputs tied to the inputs it's sent, which a `reference`
+    /// with `output` needs. Defaults to `true`.
+    fn answers_inputs(&self) -> bool {
+        true
+    }
 }
 
 /// What a channel builder gets when its proxy is built.
@@ -139,6 +145,10 @@ impl ChannelBuilder for Box<dyn ChannelBuilder> {
         context: ChannelBuildContext,
     ) -> Result<Box<dyn Channel>, BuildErrors> {
         (*self).build(context)
+    }
+
+    fn answers_inputs(&self) -> bool {
+        (**self).answers_inputs()
     }
 }
 

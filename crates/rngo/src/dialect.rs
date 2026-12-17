@@ -10,6 +10,7 @@ use crate::proxy::channel::{ChannelBuilder, ChannelParseContext, ChannelParser};
 use crate::proxy::format::FormatParser;
 use crate::proxy::{Proxy, ProxyBuilder, setup};
 use crate::spec::{self, Spec};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -238,6 +239,8 @@ impl Dialect {
             });
         }
 
+        errors.extend(self.check_output_references(spec));
+
         if !errors.is_empty() {
             Err(errors.into())
         } else {
@@ -368,6 +371,59 @@ impl Dialect {
         }
     }
 
+    /// Errors for each `reference` with `output` whose effect has no channel, or one that never
+    /// ties outputs to inputs. Unknown effects and channels are left to other checks.
+    fn check_output_references(&self, spec: &Spec) -> Vec<ParseError> {
+        let mut found = vec![];
+        for (key, effect) in &spec.effects {
+            if let Ok(generator) = serde_json::to_value(&effect.generator) {
+                let path = vec!["effects".into(), key.clone(), "generator".into()];
+                collect_output_references(&generator, path, &mut found);
+            }
+        }
+        for (name, custom) in &spec.generators {
+            if let Ok(generator) = serde_json::to_value(&custom.generator) {
+                let path = vec!["generators".into(), name.clone(), "generator".into()];
+                collect_output_references(&generator, path, &mut found);
+            }
+        }
+
+        let formats = ChannelParseContext::new(&self.format_parsers, spec);
+        let mut errors = vec![];
+        for (mut path, target) in found {
+            let Some(effect) = spec.effects.get(&target) else {
+                continue;
+            };
+            let channel_key = effect.channel.as_ref().or_else(|| {
+                effect
+                    .prototype
+                    .as_ref()
+                    .and_then(|name| spec.prototypes.get(name))
+                    .and_then(|prototype| prototype.channel.as_ref())
+            });
+            let message = match channel_key {
+                None => {
+                    format!("effect \"{target}\" has no channel, so it has no outputs to sample")
+                }
+                Some(channel_key) => {
+                    let Some(channel) = spec.channels.get(channel_key) else {
+                        continue;
+                    };
+                    match self.parse_channel(channel, &formats) {
+                        Ok(builder) if !builder.answers_inputs() => format!(
+                            "effect \"{target}\" sends to channel \"{channel_key}\", which never \
+                             ties outputs to inputs, so it has no outputs to sample"
+                        ),
+                        _ => continue,
+                    }
+                }
+            };
+            path.push("output".into());
+            errors.push(ParseError::invalid(message).at(path));
+        }
+        errors
+    }
+
     fn parse_channel(
         &self,
         channel: &spec::Channel,
@@ -411,6 +467,38 @@ fn used_channels(spec: &Spec) -> HashSet<&str> {
             })
         })
         .collect()
+}
+
+/// Adds the spec path and target effect of each `reference` with `output` in `value`, which sits at
+/// `path`.
+fn collect_output_references(
+    value: &Value,
+    path: Vec<String>,
+    found: &mut Vec<(Vec<String>, String)>,
+) {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(Value::as_str) == Some("reference")
+                && map.contains_key("output")
+                && let Some(effect) = map.get("effect").and_then(Value::as_str)
+            {
+                found.push((path.clone(), effect.to_string()));
+            }
+            for (key, value) in map {
+                let mut path = path.clone();
+                path.push(key.clone());
+                collect_output_references(value, path, found);
+            }
+        }
+        Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                let mut path = path.clone();
+                path.push(index.to_string());
+                collect_output_references(value, path, found);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[cfg(test)]

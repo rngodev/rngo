@@ -1,6 +1,8 @@
+use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
-use crate::log::{LogReader, LogWriter, Metadata};
+use crate::log::{LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output};
 use crate::{Input, LogError, Output, Rng};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// An in-memory log; it can't run SQL queries.
@@ -15,6 +17,8 @@ struct State {
     outputs: Vec<Output>,
     metadata: Vec<Metadata>,
     pool: InputPool<Arc<Input>>,
+    /// For each effect, the parses its output pools are tracked for.
+    output_parses: HashMap<String, Vec<OutputParse>>,
 }
 
 impl State {
@@ -36,6 +40,88 @@ impl State {
             self.pool.track(effect, items);
         }
         &mut self.pool
+    }
+
+    /// The input pool, with `effect`'s inputs that have an output `parse` can read tracked.
+    fn output_pool(&mut self, effect: &str, parse: OutputParse) -> &mut InputPool<Arc<Input>> {
+        let key = output_pool_key(effect, parse);
+        if !self.pool.is_tracked(&key) {
+            let mut items: Vec<Arc<Input>> = vec![];
+            let mut unparsed = vec![];
+            for (index, output) in self.outputs.iter().enumerate() {
+                let Some(input) = output.input_id.and_then(|id| self.input(id)) else {
+                    continue;
+                };
+                if input.effect != effect {
+                    continue;
+                }
+                match readable(output, parse) {
+                    Ok(true) if items.last().is_none_or(|last| last.id < input.id) => {
+                        items.push(input)
+                    }
+                    Err(error) => unparsed.push(unparsed_output(
+                        effect,
+                        parse,
+                        input.id,
+                        index as u64 + 1,
+                        error,
+                    )),
+                    _ => {}
+                }
+            }
+            self.metadata.extend(unparsed);
+            self.pool.track(&key, items);
+            self.output_parses
+                .entry(effect.to_string())
+                .or_default()
+                .push(parse);
+        }
+        &mut self.pool
+    }
+
+    fn input(&self, id: u64) -> Option<Arc<Input>> {
+        self.inputs
+            .iter()
+            .rev()
+            .find(|input| input.id == id)
+            .cloned()
+    }
+
+    fn insert_output(&mut self, output: Output) {
+        let input = output.input_id.and_then(|id| self.input(id));
+        let parses = input
+            .as_ref()
+            .and_then(|input| self.output_parses.get(&input.effect))
+            .cloned()
+            .unwrap_or_default();
+        let readable: Vec<_> = parses
+            .into_iter()
+            .map(|parse| (parse, readable(&output, parse)))
+            .collect();
+        self.outputs.push(output);
+
+        let Some(input) = input else {
+            return;
+        };
+        let output_id = self.outputs.len() as u64;
+        for (parse, readable) in readable {
+            match readable {
+                Ok(true) => {
+                    let key = output_pool_key(&input.effect, parse);
+                    if self.pool.last(&key).is_none_or(|last| last.id < input.id) {
+                        self.pool.push(&key, input.clone());
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => self.metadata.push(unparsed_output(
+                    &input.effect,
+                    parse,
+                    input.id,
+                    output_id,
+                    error,
+                )),
+            }
+        }
     }
 }
 
@@ -70,6 +156,38 @@ impl LogReader for SimpleLog {
         self.state().pool(key).take(key, cursor, rng)
     }
 
+    fn random_with_output(
+        &self,
+        key: &str,
+        parse: OutputParse,
+        rng: &mut Rng,
+    ) -> Option<Arc<Input>> {
+        self.state()
+            .output_pool(key, parse)
+            .random(&output_pool_key(key, parse), rng)
+    }
+
+    fn unique_with_output(
+        &self,
+        key: &str,
+        parse: OutputParse,
+        cursor: &str,
+        rng: &mut Rng,
+    ) -> Option<Arc<Input>> {
+        self.state()
+            .output_pool(key, parse)
+            .take(&output_pool_key(key, parse), cursor, rng)
+    }
+
+    fn outputs_for_input(&self, input_id: u64) -> Vec<Output> {
+        self.state()
+            .outputs
+            .iter()
+            .filter(|output| output.input_id == Some(input_id))
+            .cloned()
+            .collect()
+    }
+
     fn query(&self, _query: &str) -> Result<serde_json::Value, LogError> {
         Err(LogError::Unsupported)
     }
@@ -82,7 +200,7 @@ impl LogWriter for SimpleLog {
     }
 
     fn push_output(&self, output: Output) -> Result<(), LogError> {
-        self.state().outputs.push(output);
+        self.state().insert_output(output);
         Ok(())
     }
 

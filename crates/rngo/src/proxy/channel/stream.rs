@@ -177,6 +177,10 @@ impl ChannelBuilder for StreamBuilder {
             startup_checked: false,
         }))
     }
+
+    fn answers_inputs(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) struct StreamParser {}
