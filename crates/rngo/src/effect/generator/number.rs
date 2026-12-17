@@ -61,6 +61,7 @@ impl Generator for Number {
                 return GeneratorResult {
                     value: Some((value as i64).into()),
                     metadata: vec![],
+                    references: vec![],
                 };
             }
             let factor = 10f64.powi(scale as i32);
@@ -73,6 +74,7 @@ impl Generator for Number {
         GeneratorResult {
             value: Some(value.into()),
             metadata: vec![],
+            references: vec![],
         }
     }
 }

@@ -141,6 +141,7 @@ mod tests {
     fn event(data: Value) -> Input {
         Input {
             channel: None,
+            references: vec![],
             id: 1,
             effect: "user".to_string(),
             key: crate::EffectKey::parse("user"),

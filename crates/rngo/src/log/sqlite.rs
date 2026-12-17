@@ -148,8 +148,19 @@ impl SqliteLog {
                     data TEXT
                 );
 
+                CREATE TABLE IF NOT EXISTS input_references (
+                    input_id INTEGER NOT NULL,
+                    reference TEXT NOT NULL,
+                    referenced_input_id INTEGER NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_inputs_id ON inputs(id);
                 CREATE INDEX IF NOT EXISTS idx_inputs_effect_id ON inputs(effect, id);
+
+                CREATE INDEX IF NOT EXISTS idx_input_references_input_id
+                    ON input_references(input_id);
+                CREATE INDEX IF NOT EXISTS idx_input_references_referenced_input_id
+                    ON input_references(referenced_input_id);
 
                 CREATE INDEX IF NOT EXISTS idx_metadata_input_id ON metadata(input_id);
                 CREATE INDEX IF NOT EXISTS idx_metadata_output_id ON metadata(output_id);
@@ -327,6 +338,19 @@ impl LogWriter for SqliteLog {
                 input.key.action,
             ]).sqlite()?;
 
+        for reference in &input.references {
+            state
+                .connection
+                .prepare_cached(
+                    "INSERT INTO input_references (input_id, reference, referenced_input_id) VALUES (?1, ?2, ?3)",
+                ).sqlite()?
+                .execute(rusqlite::params![
+                    input.id as i64,
+                    reference.reference,
+                    reference.input_id as i64,
+                ]).sqlite()?;
+        }
+
         state.pool.push(&input.effect, input.id);
         state.record()
     }
@@ -406,6 +430,7 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
 
     Ok(Some(Arc::new(Input {
         channel: None,
+        references: vec![],
         id: id as u64,
         effect,
         key,
@@ -439,6 +464,7 @@ fn query_last_for_effect(
 
     Ok(Some(Arc::new(Input {
         channel: None,
+        references: vec![],
         id: id as u64,
         effect: key.to_string(),
         key: qualified_key,
@@ -465,6 +491,7 @@ fn query_by_id(connection: &Connection, key: &str, id: u64) -> Result<Input, Log
 
     Ok(Input {
         channel: None,
+        references: vec![],
         id,
         effect: key.to_string(),
         key: qualified_key,
@@ -688,6 +715,7 @@ mod tests {
 
         log.push_input(Input {
             channel: None,
+            references: vec![],
             id: 1,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -714,6 +742,7 @@ mod tests {
 
         log.push_input(Input {
             channel: None,
+            references: vec![],
             id: 1,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -858,6 +887,7 @@ mod tests {
         for i in 0..(BATCH_SIZE * 2 + 3) {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: (i + 1) as u64,
                 effect: "ping".to_string(),
                 key: crate::EffectKey::parse("ping"),
@@ -890,6 +920,7 @@ mod tests {
 
         log.push_input(Input {
             channel: None,
+            references: vec![],
             id: 1,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -905,6 +936,7 @@ mod tests {
 
         log.push_input(Input {
             channel: None,
+            references: vec![],
             id: 2,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -926,6 +958,7 @@ mod tests {
         for (i, effect) in [(1, "a"), (2, "b"), (3, "a")] {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),
@@ -956,6 +989,7 @@ mod tests {
         for i in 1..=10u64 {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: i,
                 effect: "a".to_string(),
                 key: crate::EffectKey::parse("a"),
@@ -994,6 +1028,7 @@ mod tests {
         for i in 1..=count {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),

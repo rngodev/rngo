@@ -33,6 +33,7 @@ impl Generator for Str {
         GeneratorResult {
             value: Some(s.into()),
             metadata: vec![],
+            references: vec![],
         }
     }
 }

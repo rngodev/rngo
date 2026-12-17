@@ -147,6 +147,7 @@ mod tests {
     fn input(data: Value) -> Input {
         Input {
             channel: None,
+            references: vec![],
             id: 1,
             effect: "ping".into(),
             key: crate::EffectKey::parse("ping"),

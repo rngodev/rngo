@@ -111,6 +111,7 @@ mod tests {
         for i in 1..=10u64 {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: i,
                 effect: "a".to_string(),
                 key: crate::EffectKey::parse("a"),
@@ -148,6 +149,7 @@ mod tests {
         for i in 1..=count {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),
@@ -227,6 +229,7 @@ mod tests {
         for (i, effect) in [(1, "a"), (2, "b"), (3, "a")] {
             log.push_input(Input {
                 channel: None,
+                references: vec![],
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),

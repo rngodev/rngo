@@ -36,6 +36,28 @@ One row per output a channel reported, such as a line a `stream` command printed
 | `data` | text | The output's text. |
 | `metadata` | JSON | An array of generator metadata, as on `inputs`. A line a channel's setup command printed (`info` from stdout, `warning` from stderr, so a signal counting a channel's errors doesn't count them) has one of type `setup`, whose `data` names the command: `{ "phase": "before" \| "after", "step": <n> }` for a step (numbered from 1 in its list) or `{ "phase": "service", "service": <name> }` for a service. |
 
+## `input_references`
+
+One row per earlier input a `reference` generator sampled while generating an input, so a query can join an input to the inputs it was built from. A reference that samples more than once for one input (for example, as an `array`'s items) has a row per sample. Skipped attempts have none.
+
+| Column | Type | |
+|---|---|---|
+| `input_id` | integer | The input that was generated. |
+| `reference` | text | Which reference sampled it: the reference's place in its effect's `generator`, as the spec fields leading to it joined with `.`, e.g. `variables.take` for a `function` variable or `properties.authors.items` for an `array` property. Inside a custom generator type, it counts from where the type is used (`properties.author.properties.id`), so each use has its own. A reference that is the whole generator is the empty string. It stays the same across evals of an unchanged spec. |
+| `referenced_input_id` | integer | The input it sampled. |
+
+For example, to pair each visit with the take it visited:
+
+```sql
+select visit.id, take.data ->> '$.headline'
+from inputs visit
+join input_references r on r.input_id = visit.id and r.reference = 'variables.take'
+join inputs take on take.id = r.referenced_input_id
+where visit.effect = 'browser.take.visit'
+```
+
+A log written before this table existed gains it when reopened; its earlier inputs have no rows.
+
 ## `metadata`
 
 Facts about the run that aren't inputs or outputs, told apart by `type`.

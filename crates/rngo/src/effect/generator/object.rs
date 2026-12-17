@@ -3,6 +3,7 @@ use super::{
 };
 use crate::effect::generator::{
     GeneratorEdge, GeneratorEdgeKind, GeneratorMetadata, GeneratorParseVisitor, GeneratorParser,
+    InputReference,
 };
 use crate::error::{BuildErrors, ParseErrors};
 use crate::spec;
@@ -31,6 +32,7 @@ impl Generator for Object {
         let mut map = Map::new();
         let mut complete = true;
         let mut metadata: Vec<GeneratorMetadata> = Vec::new();
+        let mut references: Vec<InputReference> = Vec::new();
 
         for (key, generator) in &mut self.properties {
             let result = generator.next(context);
@@ -45,11 +47,17 @@ impl Generator for Object {
                 result_metadata.prefix_attribute(key.clone().into());
                 metadata.push(result_metadata)
             }
+
+            references.extend(result.references);
         }
 
         let value = if complete { Some(map.into()) } else { None };
 
-        GeneratorResult { value, metadata }
+        GeneratorResult {
+            value,
+            metadata,
+            references,
+        }
     }
 }
 

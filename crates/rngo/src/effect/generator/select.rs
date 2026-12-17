@@ -52,6 +52,7 @@ impl Generator for Select {
                 GeneratorMetadata::new("error")
                     .data(serde_json::json!({ "message": "no options available" })),
             ],
+            references: vec![],
         }
     }
 }

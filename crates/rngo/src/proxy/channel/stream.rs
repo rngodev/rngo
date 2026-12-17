@@ -279,6 +279,7 @@ mod tests {
         .unwrap();
         let input = Input {
             channel: None,
+            references: vec![],
             id: 1,
             effect: "ping".into(),
             key: crate::EffectKey::parse("ping"),

@@ -255,6 +255,7 @@ mod tests {
                 GeneratorResult {
                     value: Some(serde_json::Value::Null),
                     metadata: vec![],
+                    references: vec![],
                 }
             } else {
                 GeneratorResult {
@@ -264,6 +265,7 @@ mod tests {
                         attribute: None,
                         data: Some(serde_json::json!({ "message": "boom" })),
                     }],
+                    references: vec![],
                 }
             }
         }

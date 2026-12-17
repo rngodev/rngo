@@ -113,10 +113,12 @@ impl GeneratorContext<'_> {
     }
 }
 
-/// What a generator produced: a value, or none to skip the attempt, plus any metadata.
+/// What a generator produced: a value, or none to skip the attempt, plus any metadata and the
+/// earlier inputs it sampled.
 pub struct GeneratorResult {
     pub(crate) value: Option<Value>,
     pub(crate) metadata: Vec<GeneratorMetadata>,
+    pub(crate) references: Vec<InputReference>,
 }
 
 impl GeneratorResult {
@@ -125,11 +127,18 @@ impl GeneratorResult {
         Self {
             value: None,
             metadata: Vec::default(),
+            references: Vec::default(),
         }
     }
 
     pub fn metadata(mut self, metadata: Vec<GeneratorMetadata>) -> Self {
         self.metadata = metadata;
+        self
+    }
+
+    /// The earlier inputs this value was built from.
+    pub fn references(mut self, references: Vec<InputReference>) -> Self {
+        self.references = references;
         self
     }
 }
@@ -139,6 +148,25 @@ impl From<Value> for GeneratorResult {
         Self {
             value: Some(value),
             metadata: Vec::default(),
+            references: Vec::default(),
+        }
+    }
+}
+
+/// An earlier input a generator sampled: `reference` names the generator that sampled it, as its
+/// path through the effect's generator (e.g. `variables.take`), and `input_id` is the input's id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct InputReference {
+    pub reference: String,
+    pub input_id: u64,
+}
+
+impl InputReference {
+    pub fn new(reference: impl Into<String>, input_id: u64) -> Self {
+        InputReference {
+            reference: reference.into(),
+            input_id,
         }
     }
 }
@@ -236,6 +264,16 @@ impl GeneratorBuildVisitor {
     /// The edges from the effect's root generator down to this one.
     pub fn path(&self) -> &[GeneratorEdge] {
         &self.path
+    }
+
+    /// This generator's place in the effect's generator, as spec fields joined with `.` (e.g.
+    /// `variables.take`), counting the edges from where a custom type is used; empty at the root.
+    pub fn reference_path(&self) -> String {
+        self.path
+            .iter()
+            .flat_map(GeneratorEdge::spec_path)
+            .collect::<Vec<_>>()
+            .join(".")
     }
 
     /// An RNG seeded from the simulation seed and this generator's path, so each generator draws its own stream.
