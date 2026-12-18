@@ -77,9 +77,9 @@ pub trait ChannelBuilder: Send {
         context: ChannelBuildContext,
     ) -> Result<Box<dyn Channel>, BuildErrors>;
 
-    /// Whether the channel can report outputs tied to the inputs it's sent, which a `reference`
-    /// with `output` needs. Defaults to `true`.
-    fn answers_inputs(&self) -> bool {
+    /// Whether the channel is interactive: it can report outputs tied to the inputs it's sent,
+    /// which a `reference` with `output` needs. Defaults to `true`.
+    fn interactive(&self) -> bool {
         true
     }
 }
@@ -147,8 +147,8 @@ impl ChannelBuilder for Box<dyn ChannelBuilder> {
         (*self).build(context)
     }
 
-    fn answers_inputs(&self) -> bool {
-        (**self).answers_inputs()
+    fn interactive(&self) -> bool {
+        (**self).interactive()
     }
 }
 

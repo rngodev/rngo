@@ -178,7 +178,7 @@ impl ChannelBuilder for StreamBuilder {
         }))
     }
 
-    fn answers_inputs(&self) -> bool {
+    fn interactive(&self) -> bool {
         false
     }
 }

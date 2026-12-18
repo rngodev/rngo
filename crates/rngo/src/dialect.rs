@@ -410,7 +410,7 @@ impl Dialect {
                         continue;
                     };
                     match self.parse_channel(channel, &formats) {
-                        Ok(builder) if !builder.answers_inputs() => format!(
+                        Ok(builder) if !builder.interactive() => format!(
                             "effect \"{target}\" sends to channel \"{channel_key}\", which never \
                              ties outputs to inputs, so it has no outputs to sample"
                         ),

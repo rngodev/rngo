@@ -688,7 +688,7 @@ impl ChannelBuilder for BatchBuilder {
         }))
     }
 
-    fn answers_inputs(&self) -> bool {
+    fn interactive(&self) -> bool {
         false
     }
 }

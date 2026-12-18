@@ -67,7 +67,7 @@ impl ChannelBuilder for StdoutBuilder {
         }))
     }
 
-    fn answers_inputs(&self) -> bool {
+    fn interactive(&self) -> bool {
         false
     }
 }
