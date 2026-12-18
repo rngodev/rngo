@@ -92,7 +92,7 @@ impl ChannelParser for MemoryParser {
         channel: &spec::Channel,
         context: &ChannelParseContext,
     ) -> Result<Box<dyn ChannelBuilder>, ParseErrors> {
-        let format = match channel.fields.get("format") {
+        let format = match channel.format.as_ref() {
             Some(value) => context.parse_format(&["format"], value)?,
             None => None,
         };
@@ -123,7 +123,7 @@ fn spec_with(generator: Value) -> spec::Spec {
             }
         },
         "channels": {
-            "mem": { "type": "memory", "format": { "type": "upper" } }
+            "mem": { "sink": { "type": "memory" }, "format": { "type": "upper" } }
         }
     }))
     .unwrap()

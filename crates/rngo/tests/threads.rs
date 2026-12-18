@@ -34,7 +34,7 @@ fn a_run_built_on_one_thread_runs_on_another() {
                 "generator": { "type": "constant", "value": "hi" }
             }
         },
-        "channels": { "out": { "type": "stdout" } },
+        "channels": { "out": { "sink": { "type": "stdout" } } },
         "signals": {
             "count": { "type": "sql", "query": "SELECT COUNT(*) FROM inputs", "expect": "result == 3" }
         }

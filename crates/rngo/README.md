@@ -205,13 +205,11 @@ You can also define the above as a JSON (or YAML) spec:
     },
     "channels": {
         "db": {
-            "type": "stream",
-            "command": "psql -q $DATABASE_URL",
+            "sink": { "type": "stream", "command": "psql -q $DATABASE_URL" },
             "format": { "type": "sql" }
         },
         "log": {
-            "type": "stream",
-            "command": "tail -F logs/app.log"
+            "sink": { "type": "stream", "command": "tail -F logs/app.log" }
         }
     },
     "signals": {

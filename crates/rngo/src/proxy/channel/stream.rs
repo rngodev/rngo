@@ -195,25 +195,25 @@ impl ChannelParser for StreamParser {
         channel: &spec::Channel,
         context: &ChannelParseContext,
     ) -> Result<Box<dyn ChannelBuilder>, ParseErrors> {
-        let command = match channel.fields.get("command") {
+        let command = match channel.sink.fields.get("command") {
             Some(value) => match value.as_str() {
                 Some(command) => command,
                 None => {
                     return Err(ParseError::invalid("must be a string")
-                        .at(["command"])
+                        .at(["sink", "command"])
                         .into());
                 }
             },
             None => {
                 return Err(ParseError::invalid("is required for a stream channel")
-                    .at(["command"])
+                    .at(["sink", "command"])
                     .into());
             }
         };
 
         let mut builder = StreamBuilder::default().command(command);
 
-        if let Some(value) = channel.fields.get("format")
+        if let Some(value) = channel.format.as_ref()
             && let Some(format) = context.parse_format(&["format"], value)?
         {
             builder = builder.format(format);
