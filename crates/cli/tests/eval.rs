@@ -2238,3 +2238,133 @@ fn a_scenario_can_remove_a_channels_setup() {
 
     assert!(!trace.exists());
 }
+
+/// A spec whose `sign_in` effect runs `echo` through `exec`, printing a session for its user, and
+/// whose `action` effect samples a sign-in with its output.
+#[cfg(unix)]
+fn sign_in_spec(base: &Path) {
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "seed": 1,
+            "start": "2024-01-01",
+            "end": "2024-01-02",
+            "channels": {
+                "api": {
+                    "type": "exec",
+                    "format": {
+                        "type": "template",
+                        "template": "echo signing in; echo '{\"session\": \"{{data.user}}-session\"}'"
+                    }
+                }
+            },
+            "effects": {
+                "sign_in": {
+                    "channel": "api",
+                    "trigger": "hz(1, hour)",
+                    "generator": {
+                        "type": "object",
+                        "properties": { "user": { "type": "string", "pattern": "[a-z]{8}" } }
+                    }
+                },
+                "action": {
+                    "trigger": "hz(1, hour)",
+                    "generator": {
+                        "type": "function",
+                        "expression": "{'user': sign_in.input.user, 'session': sign_in.output.session}",
+                        "variables": {
+                            "sign_in": {
+                                "type": "reference",
+                                "effect": "sign_in",
+                                "output": { "parse": "json" }
+                            }
+                        }
+                    }
+                }
+            }
+        }),
+    );
+}
+
+#[cfg(unix)]
+fn action_data(base: &Path) -> Vec<serde_json::Value> {
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    connection
+        .prepare("SELECT data FROM inputs WHERE effect = 'action'")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|data| serde_json::from_str(&data.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+#[cfg(unix)]
+fn a_reference_reads_an_exec_inputs_json_output() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    sign_in_spec(base);
+
+    eval(Some(base), EvalOptions::default()).unwrap();
+
+    let actions = action_data(base);
+    assert!(!actions.is_empty());
+    for action in actions {
+        let user = action["user"].as_str().unwrap();
+        assert_eq!(action["session"], format!("{user}-session"));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn under_stdout_a_reference_with_output_skips_instead_of_failing_the_spec_check() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    sign_in_spec(base);
+
+    eval(
+        Some(base),
+        EvalOptions {
+            stdout: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(action_data(base).is_empty());
+}
+
+#[test]
+fn dry_run_rejects_a_reference_to_outputs_of_an_effect_with_no_channel() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "effects": {
+                "sign_in": { "generator": { "type": "constant", "value": 1 } },
+                "action": {
+                    "generator": { "type": "reference", "effect": "sign_in", "output": {} }
+                }
+            }
+        }),
+    );
+
+    let error = eval(
+        Some(base),
+        EvalOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+
+    let message = error.to_string();
+    assert!(
+        message.contains("effects.action.generator.output"),
+        "{message}"
+    );
+    assert!(message.contains("has no channel"), "{message}");
+}

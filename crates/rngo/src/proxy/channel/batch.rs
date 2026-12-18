@@ -687,6 +687,10 @@ impl ChannelBuilder for BatchBuilder {
             open: None,
         }))
     }
+
+    fn interactive(&self) -> bool {
+        false
+    }
 }
 
 /// A new directory name under the system's temporary directory, for a proxy given none.

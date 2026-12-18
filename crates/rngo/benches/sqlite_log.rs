@@ -1,6 +1,6 @@
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use jiff::Timestamp;
-use rngo::{Input, LogReader, LogWriter, Rng, SqliteLog};
+use rngo::{Input, InputFilter, LogReader, LogWriter, Rng, SqliteLog};
 use std::hint::black_box;
 use tempfile::TempDir;
 
@@ -78,7 +78,7 @@ fn random_for_effect(c: &mut Criterion) {
         let (_tmp, log) = filled(size);
         let mut rng = rng();
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| black_box(log.random_for_effect("a", &mut rng)));
+            b.iter(|| black_box(log.random_for_effect("a", &InputFilter::new(), &mut rng)));
         });
     }
     group.finish();
@@ -95,7 +95,7 @@ fn unique_for_effect(c: &mut Criterion) {
             b.iter(|| {
                 let cursor = format!("cursor-{}", draws / per_cursor);
                 draws += 1;
-                black_box(log.unique_for_effect("a", &cursor, &mut rng))
+                black_box(log.unique_for_effect("a", &InputFilter::new(), &cursor, &mut rng))
             });
         });
     }

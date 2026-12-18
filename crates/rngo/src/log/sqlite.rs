@@ -1,10 +1,15 @@
+use crate::effect::generator::GeneratorMetadata;
 use crate::effect::{EffectKey, Input};
+use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
-use crate::log::{LogReader, LogWriter, Metadata};
+use crate::log::{
+    InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output,
+};
 use crate::{Level, LogError, Output, Rng};
 use jiff::Timestamp;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -97,6 +102,8 @@ struct State {
     connection: Connection,
     pending: usize,
     pool: InputPool<u64>,
+    /// For each effect, the parses its output pools are tracked for.
+    output_parses: HashMap<String, Vec<OutputParse>>,
     failure: Option<LogError>,
 }
 
@@ -156,6 +163,7 @@ impl SqliteLog {
 
                 CREATE INDEX IF NOT EXISTS idx_inputs_id ON inputs(id);
                 CREATE INDEX IF NOT EXISTS idx_inputs_effect_id ON inputs(effect, id);
+                CREATE INDEX IF NOT EXISTS idx_outputs_input_id ON outputs(input_id);
 
                 CREATE INDEX IF NOT EXISTS idx_input_references_input_id
                     ON input_references(input_id);
@@ -180,6 +188,7 @@ impl SqliteLog {
                 connection,
                 pending: 0,
                 pool: InputPool::default(),
+                output_parses: HashMap::new(),
                 failure: None,
             }),
         })
@@ -218,6 +227,63 @@ impl State {
     fn track(&mut self, effect: &str) -> Result<(), LogError> {
         if !self.pool.is_tracked(effect) {
             load_effect(&self.connection, &mut self.pool, effect)?;
+        }
+        Ok(())
+    }
+
+    /// Tracks `effect`'s inputs that pass `filter`.
+    fn track_filtered(&mut self, effect: &str, filter: &InputFilter) -> Result<(), LogError> {
+        match filter.output {
+            None => self.track(effect),
+            Some(parse) => self.track_output(effect, parse),
+        }
+    }
+
+    fn track_output(&mut self, effect: &str, parse: OutputParse) -> Result<(), LogError> {
+        if !self.pool.is_tracked(&output_pool_key(effect, parse)) {
+            load_output(&self.connection, &mut self.pool, effect, parse)?;
+            self.output_parses
+                .entry(effect.to_string())
+                .or_default()
+                .push(parse);
+        }
+        Ok(())
+    }
+
+    /// Adds the output just logged as `output_id` to the output pools of its input's effect,
+    /// noting outputs a pool's parse can't read.
+    fn index_output(&mut self, output: &Output, output_id: u64) -> Result<(), LogError> {
+        let Some(input_id) = output.input_id else {
+            return Ok(());
+        };
+        if self.output_parses.is_empty() {
+            return Ok(());
+        }
+        let effect: Option<String> = self
+            .connection
+            .prepare_cached("SELECT effect FROM inputs WHERE id = ?1")
+            .sqlite()?
+            .query_row(rusqlite::params![input_id as i64], |row| row.get(0))
+            .optional()
+            .sqlite()?;
+        let Some(effect) = effect else {
+            return Ok(());
+        };
+        let parses = self.output_parses.get(&effect).cloned().unwrap_or_default();
+        for parse in parses {
+            match readable(output, parse) {
+                Ok(true) => {
+                    let key = output_pool_key(&effect, parse);
+                    if self.pool.last(&key).is_none_or(|last| last < input_id) {
+                        self.pool.push(&key, input_id);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => insert_metadata(
+                    &self.connection,
+                    &unparsed_output(&effect, parse, input_id, output_id, error),
+                )?,
+            }
         }
         Ok(())
     }
@@ -262,7 +328,71 @@ fn load_effect(
         .collect::<Result<_, _>>()
         .sqlite()?;
     pool.track(effect, ids);
+    replay_unique(connection, pool, effect, effect)
+}
 
+/// Starts tracking the pool of `effect`'s inputs that have an output `parse` can read, seeded from
+/// the logged outputs and replaying its `_unique_reference` markers. Notes logged outputs `parse`
+/// can't read that have no `unparsed_output` row yet.
+fn load_output(
+    connection: &Connection,
+    pool: &mut InputPool<u64>,
+    effect: &str,
+    parse: OutputParse,
+) -> Result<(), LogError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT o.rowid, o.input_id, o.data, EXISTS (
+                SELECT 1 FROM metadata m WHERE m.type = 'unparsed_output'
+                AND m.output_id = o.rowid AND m.data ->> 'parse' = ?2
+            )
+            FROM outputs o JOIN inputs i ON i.id = o.input_id
+            WHERE i.effect = ?1 AND o.level != 'error' ORDER BY o.rowid",
+        )
+        .sqlite()?;
+    let rows = statement
+        .query_map(rusqlite::params![effect, parse.as_str()], |row| {
+            Ok((
+                row.get::<_, i64>(0)? as u64,
+                row.get::<_, i64>(1)? as u64,
+                row.get::<_, String>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })
+        .sqlite()?;
+    let mut ids: Vec<u64> = vec![];
+    let mut unparsed = vec![];
+    for row in rows {
+        let (output_id, id, data, noted) = row.sqlite()?;
+        match parse.read(&data) {
+            Ok(_) if ids.last().is_none_or(|&last| last < id) => ids.push(id),
+            Ok(_) => {}
+            Err(error) if !noted => unparsed.push(unparsed_output(
+                effect,
+                parse,
+                id,
+                output_id,
+                error.to_string(),
+            )),
+            Err(_) => {}
+        }
+    }
+    drop(statement);
+    for metadata in &unparsed {
+        insert_metadata(connection, metadata)?;
+    }
+    let key = output_pool_key(effect, parse);
+    pool.track(&key, ids);
+    replay_unique(connection, pool, effect, &key)
+}
+
+/// Marks the inputs of `effect` that unique cursors have drawn as consumed in `pool_key`'s pool.
+fn replay_unique(
+    connection: &Connection,
+    pool: &mut InputPool<u64>,
+    effect: &str,
+    pool_key: &str,
+) -> Result<(), LogError> {
     let mut markers = connection
         .prepare_cached(
             "SELECT DISTINCT m.segment, m.input_id FROM metadata m
@@ -277,7 +407,7 @@ fn load_effect(
         .sqlite()?;
     for row in rows {
         let (cursor, id) = row.sqlite()?;
-        pool.mark(effect, &cursor, &(id as u64));
+        pool.mark(pool_key, &cursor, &(id as u64));
     }
     Ok(())
 }
@@ -375,6 +505,8 @@ impl LogWriter for SqliteLog {
                 output.data,
                 serde_json::to_string(&output.metadata)?,
             ]).sqlite()?;
+        let output_id = state.connection.last_insert_rowid() as u64;
+        state.index_output(&output, output_id)?;
         state.record()
     }
 
@@ -505,9 +637,10 @@ fn query_random_for_effect(
     connection: &Connection,
     pool: &InputPool<u64>,
     key: &str,
+    pool_key: &str,
     rng: &mut Rng,
 ) -> Result<Option<Arc<Input>>, LogError> {
-    let Some(id) = pool.random(key, rng) else {
+    let Some(id) = pool.random(pool_key, rng) else {
         return Ok(None);
     };
     Ok(Some(Arc::new(query_by_id(connection, key, id)?)))
@@ -517,10 +650,11 @@ fn query_unique_for_effect(
     connection: &Connection,
     pool: &mut InputPool<u64>,
     key: &str,
+    pool_key: &str,
     cursor: &str,
     rng: &mut Rng,
 ) -> Result<Option<Arc<Input>>, LogError> {
-    let Some(id) = pool.take(key, cursor, rng) else {
+    let Some(id) = pool.take(pool_key, cursor, rng) else {
         return Ok(None);
     };
     let input = query_by_id(connection, key, id)?;
@@ -538,6 +672,45 @@ fn query_unique_for_effect(
     Ok(Some(Arc::new(input)))
 }
 
+fn query_outputs_for_input(
+    connection: &Connection,
+    input_id: u64,
+) -> Result<Vec<Output>, LogError> {
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT channel, timestamp, level, data, metadata FROM outputs WHERE input_id = ?1 ORDER BY rowid",
+        )
+        .sqlite()?;
+    let rows = statement
+        .query_map(rusqlite::params![input_id as i64], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })
+        .sqlite()?;
+    let mut outputs = vec![];
+    for row in rows {
+        let (channel, timestamp, level, data, metadata) = row.sqlite()?;
+        let level = match level.as_str() {
+            "error" => Level::Error,
+            "warning" => Level::Warning,
+            _ => Level::Info,
+        };
+        let metadata: Vec<GeneratorMetadata> = serde_json::from_str(&metadata)?;
+        outputs.push(
+            Output::new(channel, level, data)
+                .input_id(input_id)
+                .timestamp(timestamp_from_millis(timestamp))
+                .metadata(metadata),
+        );
+    }
+    Ok(outputs)
+}
+
 impl LogReader for SqliteLog {
     fn last(&self) -> Option<Arc<Input>> {
         let mut state = self.state();
@@ -551,21 +724,47 @@ impl LogReader for SqliteLog {
         state.lookup(result)
     }
 
-    fn random_for_effect(&self, key: &str, rng: &mut Rng) -> Option<Arc<Input>> {
+    fn random_for_effect(
+        &self,
+        key: &str,
+        filter: &InputFilter,
+        rng: &mut Rng,
+    ) -> Option<Arc<Input>> {
         let mut state = self.state();
-        let result = state
-            .track(key)
-            .and_then(|()| query_random_for_effect(&state.connection, &state.pool, key, rng));
+        let pool_key = filter.pool_key(key);
+        let result = state.track_filtered(key, filter).and_then(|()| {
+            query_random_for_effect(&state.connection, &state.pool, key, &pool_key, rng)
+        });
         state.lookup(result)
     }
 
-    fn unique_for_effect(&self, key: &str, cursor: &str, rng: &mut Rng) -> Option<Arc<Input>> {
+    fn unique_for_effect(
+        &self,
+        key: &str,
+        filter: &InputFilter,
+        cursor: &str,
+        rng: &mut Rng,
+    ) -> Option<Arc<Input>> {
         let mut state = self.state();
         let state_ref = &mut *state;
-        let result = state_ref.track(key).and_then(|()| {
-            query_unique_for_effect(&state_ref.connection, &mut state_ref.pool, key, cursor, rng)
+        let pool_key = filter.pool_key(key);
+        let result = state_ref.track_filtered(key, filter).and_then(|()| {
+            query_unique_for_effect(
+                &state_ref.connection,
+                &mut state_ref.pool,
+                key,
+                &pool_key,
+                cursor,
+                rng,
+            )
         });
         state.lookup(result)
+    }
+
+    fn outputs_for_input(&self, input_id: u64) -> Vec<Output> {
+        let mut state = self.state();
+        let result = query_outputs_for_input(&state.connection, input_id).map(Some);
+        state.lookup(result).unwrap_or_default()
     }
 
     fn query(&self, query: &str) -> Result<serde_json::Value, LogError> {
@@ -1001,7 +1200,11 @@ mod tests {
         }
 
         (0..draws)
-            .map(|_| log.random_for_effect("a", &mut rng).unwrap().id)
+            .map(|_| {
+                log.random_for_effect("a", &InputFilter::new(), &mut rng)
+                    .unwrap()
+                    .id
+            })
             .collect()
     }
 
@@ -1021,7 +1224,10 @@ mod tests {
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         let mut rng = rng(1);
 
-        assert!(log.random_for_effect("nonexistent", &mut rng).is_none());
+        assert!(
+            log.random_for_effect("nonexistent", &InputFilter::new(), &mut rng)
+                .is_none()
+        );
     }
 
     fn push_inputs(log: &SqliteLog, effect: &str, count: u64) {
@@ -1049,7 +1255,9 @@ mod tests {
 
         let mut seen = std::collections::HashSet::new();
         for _ in 0..5 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             assert!(
                 seen.insert(sampled.id),
                 "id {} returned more than once",
@@ -1057,7 +1265,10 @@ mod tests {
             );
         }
 
-        assert!(log.unique_for_effect("a", "cursor", &mut rng).is_none());
+        assert!(
+            log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1068,8 +1279,11 @@ mod tests {
             push_inputs(&log, "a", 10);
             let mut rng = rng(seed);
 
-            std::iter::from_fn(|| log.unique_for_effect("a", "cursor", &mut rng).map(|e| e.id))
-                .collect()
+            std::iter::from_fn(|| {
+                log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                    .map(|e| e.id)
+            })
+            .collect()
         }
 
         assert_eq!(draw_all(42), draw_all(42));
@@ -1083,12 +1297,16 @@ mod tests {
         let mut rng = rng(1);
 
         assert_eq!(
-            log.unique_for_effect("a", "cursor-a", &mut rng).unwrap().id,
+            log.unique_for_effect("a", &InputFilter::new(), "cursor-a", &mut rng)
+                .unwrap()
+                .id,
             1
         );
         // A second, independent cursor over the same effect can still draw the same input.
         assert_eq!(
-            log.unique_for_effect("a", "cursor-b", &mut rng).unwrap().id,
+            log.unique_for_effect("a", &InputFilter::new(), "cursor-b", &mut rng)
+                .unwrap()
+                .id,
             1
         );
     }
@@ -1100,7 +1318,8 @@ mod tests {
         push_inputs(&log, "a", 1);
         let mut rng = rng(1);
 
-        log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+        log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+            .unwrap();
 
         let last = log.last().unwrap();
         assert!(last.metadata.is_empty());
@@ -1115,21 +1334,28 @@ mod tests {
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         push_inputs(&log, "a", 6);
         for _ in 0..3 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             seen.insert(sampled.id);
         }
         drop(log);
 
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         for _ in 0..3 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             assert!(
                 seen.insert(sampled.id),
                 "id {} returned more than once",
                 sampled.id
             );
         }
-        assert!(log.unique_for_effect("a", "cursor", &mut rng).is_none());
+        assert!(
+            log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .is_none()
+        );
     }
 
     #[test]

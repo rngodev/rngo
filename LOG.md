@@ -74,6 +74,7 @@ Facts about the run that aren't inputs or outputs, told apart by `type`.
 These types are part of the contract:
 
 - `skipped`: an attempt an effect skipped (for example, a reference with nothing to refer to). `timestamp` is the attempt's simulated time; `data` is `{ "effect": <key>, "metadata": [<generator metadata>] }`.
+- `unparsed_output`: an output a `reference` with `output.parse` couldn't read, so it passed it over. `input_id` and `output_id` are the input and the output; `data` is `{ "effect": <key>, "parse": "json", "error": <why it didn't parse> }`. Only written for effects some reference reads with `parse`, once per output.
 - `timing`: wall-clock marks for the run. `data` is `{ "key": "simulation_start" | "simulation_end", "timestamp": <ms> }`. A run that sends no input has neither.
 - `batch`: one per run of a `batch` channel's command. `segment` is the channel key. `data` is `{ "channel", "batch", "effect", "table", "first_input_id", "last_input_id", "size", "started_at", "ended_at", "exit_status" }`:
   - `batch`: the batch's number on its channel. Numbers increase through the run but can skip numbers whose files an earlier run left in the directory.
