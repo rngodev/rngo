@@ -1,7 +1,8 @@
 use jiff::Timestamp;
 use rngo::generator::OutputParse;
 use rngo::{
-    Dialect, Input, Level, LogReader, LogWriter, Metadata, Output, Rng, SimpleLog, SqliteLog, Step,
+    Dialect, Input, InputFilter, Level, LogReader, LogWriter, Metadata, Output, Rng, SimpleLog,
+    SqliteLog, Step,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -236,8 +237,13 @@ fn a_reopened_log_remembers_what_a_unique_cursor_sampled() {
     let tmp = TempDir::new().unwrap();
     let mut rng = Rng::from_seed("reopen");
     let draw = |log: &SqliteLog, rng: &mut Rng| {
-        log.unique_with_output("a", OutputParse::Json, "cursor", rng)
-            .map(|input| input.id)
+        log.unique_for_effect(
+            "a",
+            &InputFilter::new().output(OutputParse::Json),
+            "cursor",
+            rng,
+        )
+        .map(|input| input.id)
     };
 
     let first = {
@@ -396,7 +402,7 @@ fn a_reopened_log_notes_each_unreadable_output_once() {
         log.push_output(Output::new("api", Level::Info, "not json").input_id(1))
             .unwrap();
         assert!(
-            log.random_with_output("a", OutputParse::Json, &mut rng)
+            log.random_for_effect("a", &InputFilter::new().output(OutputParse::Json), &mut rng)
                 .is_none()
         );
         assert_eq!(count(&log), json!(1));
@@ -404,7 +410,7 @@ fn a_reopened_log_notes_each_unreadable_output_once() {
 
     let log = SqliteLog::in_dir(tmp.path()).unwrap();
     assert!(
-        log.random_with_output("a", OutputParse::Json, &mut rng)
+        log.random_for_effect("a", &InputFilter::new().output(OutputParse::Json), &mut rng)
             .is_none()
     );
     assert_eq!(count(&log), json!(1));

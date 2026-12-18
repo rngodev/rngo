@@ -2,7 +2,9 @@ use crate::effect::generator::GeneratorMetadata;
 use crate::effect::{EffectKey, Input};
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
-use crate::log::{LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output};
+use crate::log::{
+    InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output,
+};
 use crate::{Level, LogError, Output, Rng};
 use jiff::Timestamp;
 use rusqlite::types::Value as SqlValue;
@@ -227,6 +229,14 @@ impl State {
             load_effect(&self.connection, &mut self.pool, effect)?;
         }
         Ok(())
+    }
+
+    /// Tracks `effect`'s inputs that pass `filter`.
+    fn track_filtered(&mut self, effect: &str, filter: &InputFilter) -> Result<(), LogError> {
+        match filter.output {
+            None => self.track(effect),
+            Some(parse) => self.track_output(effect, parse),
+        }
     }
 
     fn track_output(&mut self, effect: &str, parse: OutputParse) -> Result<(), LogError> {
@@ -714,55 +724,31 @@ impl LogReader for SqliteLog {
         state.lookup(result)
     }
 
-    fn random_for_effect(&self, key: &str, rng: &mut Rng) -> Option<Arc<Input>> {
-        let mut state = self.state();
-        let result = state
-            .track(key)
-            .and_then(|()| query_random_for_effect(&state.connection, &state.pool, key, key, rng));
-        state.lookup(result)
-    }
-
-    fn unique_for_effect(&self, key: &str, cursor: &str, rng: &mut Rng) -> Option<Arc<Input>> {
-        let mut state = self.state();
-        let state_ref = &mut *state;
-        let result = state_ref.track(key).and_then(|()| {
-            query_unique_for_effect(
-                &state_ref.connection,
-                &mut state_ref.pool,
-                key,
-                key,
-                cursor,
-                rng,
-            )
-        });
-        state.lookup(result)
-    }
-
-    fn random_with_output(
+    fn random_for_effect(
         &self,
         key: &str,
-        parse: OutputParse,
+        filter: &InputFilter,
         rng: &mut Rng,
     ) -> Option<Arc<Input>> {
         let mut state = self.state();
-        let pool_key = output_pool_key(key, parse);
-        let result = state.track_output(key, parse).and_then(|()| {
+        let pool_key = filter.pool_key(key);
+        let result = state.track_filtered(key, filter).and_then(|()| {
             query_random_for_effect(&state.connection, &state.pool, key, &pool_key, rng)
         });
         state.lookup(result)
     }
 
-    fn unique_with_output(
+    fn unique_for_effect(
         &self,
         key: &str,
-        parse: OutputParse,
+        filter: &InputFilter,
         cursor: &str,
         rng: &mut Rng,
     ) -> Option<Arc<Input>> {
         let mut state = self.state();
         let state_ref = &mut *state;
-        let pool_key = output_pool_key(key, parse);
-        let result = state_ref.track_output(key, parse).and_then(|()| {
+        let pool_key = filter.pool_key(key);
+        let result = state_ref.track_filtered(key, filter).and_then(|()| {
             query_unique_for_effect(
                 &state_ref.connection,
                 &mut state_ref.pool,
@@ -1214,7 +1200,11 @@ mod tests {
         }
 
         (0..draws)
-            .map(|_| log.random_for_effect("a", &mut rng).unwrap().id)
+            .map(|_| {
+                log.random_for_effect("a", &InputFilter::new(), &mut rng)
+                    .unwrap()
+                    .id
+            })
             .collect()
     }
 
@@ -1234,7 +1224,10 @@ mod tests {
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         let mut rng = rng(1);
 
-        assert!(log.random_for_effect("nonexistent", &mut rng).is_none());
+        assert!(
+            log.random_for_effect("nonexistent", &InputFilter::new(), &mut rng)
+                .is_none()
+        );
     }
 
     fn push_inputs(log: &SqliteLog, effect: &str, count: u64) {
@@ -1262,7 +1255,9 @@ mod tests {
 
         let mut seen = std::collections::HashSet::new();
         for _ in 0..5 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             assert!(
                 seen.insert(sampled.id),
                 "id {} returned more than once",
@@ -1270,7 +1265,10 @@ mod tests {
             );
         }
 
-        assert!(log.unique_for_effect("a", "cursor", &mut rng).is_none());
+        assert!(
+            log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .is_none()
+        );
     }
 
     #[test]
@@ -1281,8 +1279,11 @@ mod tests {
             push_inputs(&log, "a", 10);
             let mut rng = rng(seed);
 
-            std::iter::from_fn(|| log.unique_for_effect("a", "cursor", &mut rng).map(|e| e.id))
-                .collect()
+            std::iter::from_fn(|| {
+                log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                    .map(|e| e.id)
+            })
+            .collect()
         }
 
         assert_eq!(draw_all(42), draw_all(42));
@@ -1296,12 +1297,16 @@ mod tests {
         let mut rng = rng(1);
 
         assert_eq!(
-            log.unique_for_effect("a", "cursor-a", &mut rng).unwrap().id,
+            log.unique_for_effect("a", &InputFilter::new(), "cursor-a", &mut rng)
+                .unwrap()
+                .id,
             1
         );
         // A second, independent cursor over the same effect can still draw the same input.
         assert_eq!(
-            log.unique_for_effect("a", "cursor-b", &mut rng).unwrap().id,
+            log.unique_for_effect("a", &InputFilter::new(), "cursor-b", &mut rng)
+                .unwrap()
+                .id,
             1
         );
     }
@@ -1313,7 +1318,8 @@ mod tests {
         push_inputs(&log, "a", 1);
         let mut rng = rng(1);
 
-        log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+        log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+            .unwrap();
 
         let last = log.last().unwrap();
         assert!(last.metadata.is_empty());
@@ -1328,21 +1334,28 @@ mod tests {
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         push_inputs(&log, "a", 6);
         for _ in 0..3 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             seen.insert(sampled.id);
         }
         drop(log);
 
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         for _ in 0..3 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             assert!(
                 seen.insert(sampled.id),
                 "id {} returned more than once",
                 sampled.id
             );
         }
-        assert!(log.unique_for_effect("a", "cursor", &mut rng).is_none());
+        assert!(
+            log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .is_none()
+        );
     }
 
     #[test]

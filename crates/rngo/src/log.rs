@@ -27,36 +27,56 @@ pub trait LogWriter: std::fmt::Debug + Send + Sync {
 pub trait LogReader: std::fmt::Debug + Send + Sync {
     fn last(&self) -> Option<Arc<Input>>;
     fn last_for_effect(&self, key: &str) -> Option<Arc<Input>>;
-    fn random_for_effect(&self, key: &str, rng: &mut Rng) -> Option<Arc<Input>>;
-    fn unique_for_effect(&self, key: &str, cursor: &str, rng: &mut Rng) -> Option<Arc<Input>>;
-    /// Like `random_for_effect`, but only among inputs with an output `parse` can read: tied to
-    /// the input and not error-level. The default never finds one.
-    fn random_with_output(
+    /// A random input of effect `key` that passes `filter`, possibly one sampled before.
+    fn random_for_effect(
         &self,
-        _key: &str,
-        _parse: OutputParse,
-        _rng: &mut Rng,
-    ) -> Option<Arc<Input>> {
-        None
-    }
-    /// Like `unique_for_effect`, but only among inputs with an output `parse` can read. The
-    /// default never finds one.
-    fn unique_with_output(
+        key: &str,
+        filter: &InputFilter,
+        rng: &mut Rng,
+    ) -> Option<Arc<Input>>;
+    /// A random input of effect `key` that passes `filter` and that no earlier call with the
+    /// same `cursor` and `filter` returned.
+    fn unique_for_effect(
         &self,
-        _key: &str,
-        _parse: OutputParse,
-        _cursor: &str,
-        _rng: &mut Rng,
-    ) -> Option<Arc<Input>> {
-        None
-    }
-    /// Every output tied to input `input_id`, in the order they were logged. The default returns
-    /// none.
-    fn outputs_for_input(&self, _input_id: u64) -> Vec<Output> {
-        vec![]
-    }
+        key: &str,
+        filter: &InputFilter,
+        cursor: &str,
+        rng: &mut Rng,
+    ) -> Option<Arc<Input>>;
+    /// Every output tied to input `input_id`, in the order they were logged.
+    fn outputs_for_input(&self, input_id: u64) -> Vec<Output>;
     /// Runs `query` against the log, returning its scalar result.
     fn query(&self, query: &str) -> Result<Value, LogError>;
+}
+
+/// Which of an effect's inputs a sample may return. The default lets every input through.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct InputFilter {
+    /// Only inputs with an output this can read: one tied to the input, not at `error` level,
+    /// that parses.
+    pub output: Option<OutputParse>,
+}
+
+impl InputFilter {
+    /// A filter that lets every input through.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Only lets through inputs with an output `parse` can read.
+    pub fn output(mut self, parse: OutputParse) -> Self {
+        self.output = Some(parse);
+        self
+    }
+
+    /// The input pool key for `effect`'s inputs that pass this filter.
+    pub(crate) fn pool_key(&self, effect: &str) -> String {
+        match self.output {
+            None => effect.to_string(),
+            Some(parse) => output_pool_key(effect, parse),
+        }
+    }
 }
 
 /// The input pool key for `effect`'s inputs that have an output `parse` can read.

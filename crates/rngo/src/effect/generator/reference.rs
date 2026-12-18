@@ -6,7 +6,7 @@ use crate::effect::generator::{
     GeneratorMetadata, GeneratorParseVisitor, GeneratorParser, InputReference,
 };
 use crate::error::{BuildErrors, ParseErrors};
-use crate::log::LogReader;
+use crate::log::{InputFilter, LogReader};
 use crate::{Level, ParseError, Rng};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -95,13 +95,13 @@ impl Reference {
     fn sample(&mut self) -> Option<Arc<Input>> {
         let log = &self.log_reader;
         let rng = &mut self.rng;
-        match (self.output, self.unique_cursor.as_deref()) {
-            (None, None) => log.random_for_effect(&self.key, rng),
-            (None, Some(cursor)) => log.unique_for_effect(&self.key, cursor, rng),
-            (Some(output), None) => log.random_with_output(&self.key, output.parse, rng),
-            (Some(output), Some(cursor)) => {
-                log.unique_with_output(&self.key, output.parse, cursor, rng)
-            }
+        let mut filter = InputFilter::new();
+        if let Some(output) = self.output {
+            filter = filter.output(output.parse);
+        }
+        match self.unique_cursor.as_deref() {
+            None => log.random_for_effect(&self.key, &filter, rng),
+            Some(cursor) => log.unique_for_effect(&self.key, &filter, cursor, rng),
         }
     }
 

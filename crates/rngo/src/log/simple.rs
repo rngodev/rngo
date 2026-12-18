@@ -1,6 +1,8 @@
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
-use crate::log::{LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output};
+use crate::log::{
+    InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output,
+};
 use crate::{Input, LogError, Output, Rng};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -40,6 +42,14 @@ impl State {
             self.pool.track(effect, items);
         }
         &mut self.pool
+    }
+
+    /// The input pool, with `effect`'s inputs that pass `filter` tracked.
+    fn filtered_pool(&mut self, effect: &str, filter: &InputFilter) -> &mut InputPool<Arc<Input>> {
+        match filter.output {
+            None => self.pool(effect),
+            Some(parse) => self.output_pool(effect, parse),
+        }
     }
 
     /// The input pool, with `effect`'s inputs that have an output `parse` can read tracked.
@@ -148,35 +158,27 @@ impl LogReader for SimpleLog {
         self.state().pool(key).last(key)
     }
 
-    fn random_for_effect(&self, key: &str, rng: &mut Rng) -> Option<Arc<Input>> {
-        self.state().pool(key).random(key, rng)
-    }
-
-    fn unique_for_effect(&self, key: &str, cursor: &str, rng: &mut Rng) -> Option<Arc<Input>> {
-        self.state().pool(key).take(key, cursor, rng)
-    }
-
-    fn random_with_output(
+    fn random_for_effect(
         &self,
         key: &str,
-        parse: OutputParse,
+        filter: &InputFilter,
         rng: &mut Rng,
     ) -> Option<Arc<Input>> {
         self.state()
-            .output_pool(key, parse)
-            .random(&output_pool_key(key, parse), rng)
+            .filtered_pool(key, filter)
+            .random(&filter.pool_key(key), rng)
     }
 
-    fn unique_with_output(
+    fn unique_for_effect(
         &self,
         key: &str,
-        parse: OutputParse,
+        filter: &InputFilter,
         cursor: &str,
         rng: &mut Rng,
     ) -> Option<Arc<Input>> {
         self.state()
-            .output_pool(key, parse)
-            .take(&output_pool_key(key, parse), cursor, rng)
+            .filtered_pool(key, filter)
+            .take(&filter.pool_key(key), cursor, rng)
     }
 
     fn outputs_for_input(&self, input_id: u64) -> Vec<Output> {
@@ -241,7 +243,11 @@ mod tests {
         }
 
         (0..draws)
-            .map(|_| log.random_for_effect("a", &mut rng).unwrap().id)
+            .map(|_| {
+                log.random_for_effect("a", &InputFilter::new(), &mut rng)
+                    .unwrap()
+                    .id
+            })
             .collect()
     }
 
@@ -260,7 +266,10 @@ mod tests {
         let log = SimpleLog::new();
         let mut rng = rng(1);
 
-        assert!(log.random_for_effect("nonexistent", &mut rng).is_none());
+        assert!(
+            log.random_for_effect("nonexistent", &InputFilter::new(), &mut rng)
+                .is_none()
+        );
     }
 
     fn push_inputs(log: &SimpleLog, effect: &str, count: u64) {
@@ -287,7 +296,9 @@ mod tests {
 
         let mut seen = std::collections::HashSet::new();
         for _ in 0..5 {
-            let sampled = log.unique_for_effect("a", "cursor", &mut rng).unwrap();
+            let sampled = log
+                .unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .unwrap();
             assert!(
                 seen.insert(sampled.id),
                 "id {} returned more than once",
@@ -295,7 +306,10 @@ mod tests {
             );
         }
 
-        assert!(log.unique_for_effect("a", "cursor", &mut rng).is_none());
+        assert!(
+            log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                .is_none()
+        );
     }
 
     #[test]
@@ -305,8 +319,11 @@ mod tests {
             push_inputs(&log, "a", 10);
             let mut rng = rng(seed);
 
-            std::iter::from_fn(|| log.unique_for_effect("a", "cursor", &mut rng).map(|e| e.id))
-                .collect()
+            std::iter::from_fn(|| {
+                log.unique_for_effect("a", &InputFilter::new(), "cursor", &mut rng)
+                    .map(|e| e.id)
+            })
+            .collect()
         }
 
         assert_eq!(draw_all(42), draw_all(42));
@@ -319,12 +336,16 @@ mod tests {
         let mut rng = rng(1);
 
         assert_eq!(
-            log.unique_for_effect("a", "cursor-a", &mut rng).unwrap().id,
+            log.unique_for_effect("a", &InputFilter::new(), "cursor-a", &mut rng)
+                .unwrap()
+                .id,
             1
         );
         // A second, independent cursor over the same effect can still draw the same input.
         assert_eq!(
-            log.unique_for_effect("a", "cursor-b", &mut rng).unwrap().id,
+            log.unique_for_effect("a", &InputFilter::new(), "cursor-b", &mut rng)
+                .unwrap()
+                .id,
             1
         );
     }

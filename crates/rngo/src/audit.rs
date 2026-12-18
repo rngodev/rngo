@@ -233,16 +233,26 @@ mod tests {
             Err(LogError::Unsupported)
         }
 
-        fn random_for_effect(&self, _key: &str, _rng: &mut crate::Rng) -> Option<Arc<Input>> {
+        fn random_for_effect(
+            &self,
+            _key: &str,
+            _filter: &crate::InputFilter,
+            _rng: &mut crate::Rng,
+        ) -> Option<Arc<Input>> {
             unimplemented!("not exercised by these tests")
         }
 
         fn unique_for_effect(
             &self,
             _key: &str,
+            _filter: &crate::InputFilter,
             _cursor: &str,
             _rng: &mut crate::Rng,
         ) -> Option<Arc<Input>> {
+            unimplemented!("not exercised by these tests")
+        }
+
+        fn outputs_for_input(&self, _input_id: u64) -> Vec<crate::Output> {
             unimplemented!("not exercised by these tests")
         }
     }
