@@ -20,7 +20,7 @@ pub struct EvalOptions {
     pub dry_run: bool,
     /// Cap on the number of inputs produced.
     pub limit: Option<u64>,
-    /// Name of a prototype scenario to apply to the spec.
+    /// Name of the scenario to apply to the spec.
     pub scenario: Option<String>,
     /// Wait for each input's timestamp before sending it instead of sending right away.
     pub realtime: bool,
@@ -49,30 +49,49 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
 
     let dialect = Dialect::primitive();
 
-    let scenario_spec = scenario.map(|name| spec.with_scenario(&name)).transpose()?;
+    let scenario_spec = scenario
+        .as_deref()
+        .map(|name| spec.with_scenario(name))
+        .transpose()?;
+    let in_scenario = |error: Box<dyn Error>| -> Box<dyn Error> {
+        match &scenario {
+            Some(name) => format!("with scenario `{name}` applied:\n{error}").into(),
+            None => error,
+        }
+    };
     let patched = scenario_spec.as_ref().unwrap_or(&spec);
 
     let stdout_spec = stdout.then(|| to_stdout_channels(patched));
     let effective = stdout_spec.as_ref().unwrap_or(patched);
     let rewritten = stdout_spec.as_ref().or(scenario_spec.as_ref());
 
-    let simulation_builder = dialect.parse_simulation(patched)?;
+    let simulation_builder = dialect
+        .parse_simulation(patched)
+        .map_err(|e| in_scenario(e.into()))?;
 
-    let mut proxy_builder = dialect.parse_proxy(effective)?;
+    let mut proxy_builder = dialect
+        .parse_proxy(effective)
+        .map_err(|e| in_scenario(e.into()))?;
 
-    let audit_builder = dialect.parse_audit(&spec)?;
+    let audit_builder = dialect
+        .parse_audit(patched)
+        .map_err(|e| in_scenario(e.into()))?;
 
     if dry_run {
         simulation_builder
             .log_reader(Arc::new(rngo::SimpleLog::new()))
-            .build()?;
+            .build()
+            .map_err(|e| in_scenario(e.into()))?;
         return Ok(true);
     }
 
     let eval_dir = prepare_eval_dir(&rngo_dir, &spec, rewritten)?;
 
     let sqlite_log = Arc::new(SqliteLog::in_dir(&eval_dir)?);
-    let simulation = simulation_builder.log_reader(sqlite_log.clone()).build()?;
+    let simulation = simulation_builder
+        .log_reader(sqlite_log.clone())
+        .build()
+        .map_err(|e| in_scenario(e.into()))?;
     let writer = Arc::new(StatusWriter::new(sqlite_log.clone()));
 
     let flush_failure = Arc::new(Mutex::new(None));
@@ -109,7 +128,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         Ok(proxy) => proxy,
         Err(error) => {
             sqlite_log.commit()?;
-            return Err(error.into());
+            return Err(in_scenario(error.into()));
         }
     };
 
@@ -166,7 +185,10 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         return Err(error);
     }
 
-    let audit = audit_builder.log(sqlite_log.clone()).build()?;
+    let audit = audit_builder
+        .log(sqlite_log.clone())
+        .build()
+        .map_err(|e| in_scenario(e.into()))?;
 
     let audit_report = audit.run()?;
     sqlite_log.commit()?;
@@ -282,7 +304,7 @@ fn load_spec(rngo_dir: &Path) -> Result<spec::Spec, Box<dyn Error>> {
         serde_json::json!({ "seed": 1, "effects": {} })
     };
 
-    for section in ["effects", "channels", "generators", "signals"] {
+    for section in ["effects", "channels", "generators", "signals", "scenarios"] {
         merge_section(&mut spec, rngo_dir, section)?;
     }
 
@@ -399,9 +421,10 @@ fn file_name(path: &Path) -> Result<String, Box<dyn Error>> {
         .to_string())
 }
 
-/// Replaces every channel with a `stdout` one that keeps only its `format`, so no setup runs.
+/// Replaces every channel with a `stdout` one that keeps only its `format`, so no setup runs, and drops the scenarios, which were written for the original channels.
 fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
     let mut spec = spec.clone();
+    spec.scenarios.clear();
     for channel in spec.channels.values_mut() {
         let mut stdout = spec::Channel::new(spec::Sink::new("stdout"));
         stdout.format = channel.format.take();

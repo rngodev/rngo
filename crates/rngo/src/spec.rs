@@ -1,7 +1,9 @@
+mod scenario;
+
 use crate::error::{ParseError, ParseErrorKind, ParseErrors};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::num::NonZeroU64;
 
 /// The spec format version this rngo reads; a spec with no `version` is version 1.
@@ -10,16 +12,24 @@ pub const SPEC_VERSION: u32 = 1;
 /// Where changes between spec format versions are explained.
 pub const MIGRATION_URL: &str = "https://github.com/rngodev/rngo/blob/main/MIGRATING.md";
 
-/// Parses a spec from a JSON value, checking its `version` and flagging pre-versioning keys and a top-level `scenarios` before the strict parse.
+/// Parses a spec from a JSON value, checking its `version` and flagging pre-versioning keys before the strict parse. Also checks that the spec is valid with each of its scenarios applied.
 pub fn from_value(value: serde_json::Value) -> Result<Spec, ParseErrors> {
     check_version(&value)?;
-    if value.get("scenarios").is_some() {
-        return Err(
-            ParseError::invalid("the default prototype has no scenarios")
-                .at(["scenarios"])
-                .into(),
-        );
+    let spec = parse_strict(value)?;
+    let errors: ParseErrors = spec
+        .scenarios
+        .keys()
+        .filter_map(|name| spec.with_scenario(name).err())
+        .flatten()
+        .collect();
+    if errors.is_empty() {
+        Ok(spec)
+    } else {
+        Err(errors)
     }
+}
+
+fn parse_strict(value: Value) -> Result<Spec, ParseErrors> {
     let mut track = serde_path_to_error::Track::new();
     let deserializer = serde_path_to_error::Deserializer::new(value, &mut track);
     serde_path_to_error::deserialize(deserializer).map_err(|e| {
@@ -82,11 +92,20 @@ fn legacy_key(spec: &Value) -> Option<Vec<String>> {
     None
 }
 
-/// The JSON Schema for the document `name` (`spec`, `effect`, `channel`, `generator` or `signal`), or `None` for any other name.
+/// The JSON Schema for the document `name` (`spec`, `effect`, `channel`, `generator`, `signal` or `scenario`), or `None` for any other name.
 #[cfg(feature = "schema")]
 pub fn json_schema(name: &str) -> Option<Value> {
     let schema = match name {
-        "spec" => schemars::schema_for!(Spec),
+        "spec" => {
+            let mut spec = schemars::schema_for!(Spec).to_value();
+            scenario::schema::add_to(&mut spec);
+            return Some(spec);
+        }
+        "scenario" => {
+            return Some(scenario::schema::scenario(
+                &schemars::schema_for!(Spec).to_value(),
+            ));
+        }
         "effect" => schemars::schema_for!(Effect),
         "channel" => schemars::schema_for!(Channel),
         "generator" => schemars::schema_for!(GeneratorType),
@@ -98,7 +117,14 @@ pub fn json_schema(name: &str) -> Option<Value> {
 
 /// The names `json_schema` accepts.
 #[cfg(feature = "schema")]
-pub const SCHEMA_NAMES: [&str; 5] = ["spec", "effect", "channel", "generator", "signal"];
+pub const SCHEMA_NAMES: [&str; 6] = [
+    "spec",
+    "effect",
+    "channel",
+    "generator",
+    "signal",
+    "scenario",
+];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -130,38 +156,58 @@ pub struct Spec {
     /// Checks run once after the simulation, by key.
     #[serde(default)]
     pub signals: IndexMap<String, Signal>,
+    /// Named changes to the rest of the spec, applied by `rngo eval --scenario`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub scenarios: IndexMap<String, Map<String, Value>>,
 }
 
 impl Spec {
-    /// Returns the spec with scenario `name` patched into every prototype and channel that
-    /// defines it; errors if none does.
+    /// Returns the spec with scenario `name` merged into it, and no `scenarios` left; errors if the spec doesn't define it or isn't valid with it.
     pub fn with_scenario(&self, name: &str) -> Result<Spec, ParseErrors> {
-        let mut spec = self.clone();
-        let mut found = false;
-        for prototype in spec.prototypes.values_mut() {
-            if let Some(scenario) = prototype.scenarios.get(name).cloned() {
-                found = true;
-                if scenario.start.is_some() {
-                    prototype.start = scenario.start;
-                }
-                if scenario.end.is_some() {
-                    prototype.end = scenario.end;
-                }
+        let Some(patch) = self.scenarios.get(name) else {
+            return Err(
+                ParseError::invalid(format!("the spec defines no scenario \"{name}\""))
+                    .at(["scenarios"])
+                    .into(),
+            );
+        };
+        for key in ["version", "scenarios"] {
+            if patch.contains_key(key) {
+                return Err(ParseError::invalid(format!("a scenario can't set `{key}`"))
+                    .at(["scenarios", name, key])
+                    .into());
             }
         }
-        for channel in spec.channels.values_mut() {
-            if let Some(scenario) = channel.scenarios.get(name).cloned() {
-                found = true;
-                scenario.apply(channel);
-            }
-        }
-        if found {
+
+        let mut base = self.clone();
+        base.scenarios.clear();
+        let mut merged = match serde_json::to_value(&base) {
+            Ok(Value::Object(merged)) => merged,
+            Ok(_) => Map::new(),
+            Err(error) => return Err(ParseError::invalid(error.to_string()).into()),
+        };
+        scenario::merge(&mut merged, patch);
+        let spec = parse_strict(merged.into()).map_err(|e| e.prefixed(&["scenarios", name]))?;
+
+        let unused: ParseErrors =
+            spec.prototypes
+                .keys()
+                .filter(|key| !self.prototypes.contains_key(*key))
+                .filter(|key| {
+                    !spec
+                        .effects
+                        .values()
+                        .any(|effect| effect.prototype.as_ref() == Some(key))
+                })
+                .map(|key| {
+                    ParseError::invalid("the scenario adds this prototype, but no effect uses it")
+                        .at(["scenarios", name, "prototypes", key.as_str()])
+                })
+                .collect();
+        if unused.is_empty() {
             Ok(spec)
         } else {
-            Err(ParseError::invalid(format!(
-                "no prototype or channel defines scenario \"{name}\""
-            ))
-            .into())
+            Err(unused)
         }
     }
 }
@@ -176,19 +222,6 @@ pub struct Prototype {
     pub end: Option<String>,
     pub limit: Option<NonZeroU64>,
     pub channel: Option<String>,
-    /// Named overrides of `start` and `end`, applied by `rngo eval --scenario`.
-    #[serde(default)]
-    pub scenarios: IndexMap<String, Scenario>,
-}
-
-/// Overrides of a prototype's `start` and `end`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct Scenario {
-    pub start: Option<String>,
-    pub end: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -327,9 +360,6 @@ pub struct Channel {
     /// Commands run in order once the eval ends, however it ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
-    /// Named overrides of the channel's fields, applied by `rngo eval --scenario`.
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub scenarios: IndexMap<String, ChannelScenario>,
 }
 
 impl Channel {
@@ -342,7 +372,6 @@ impl Channel {
             before: vec![],
             ready: None,
             after: vec![],
-            scenarios: IndexMap::new(),
         }
     }
 
@@ -420,76 +449,6 @@ pub struct Ready {
     /// How long to keep checking, e.g. `30s` (the default) or `2m`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<String>,
-}
-
-/// Overrides of a channel's fields: each one set replaces the channel's, and the rest stay as
-/// written.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct ChannelScenario {
-    /// Replaces the channel's `sink`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sink: Option<Sink>,
-    /// Replaces the channel's `format`; `null` removes it.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<Value>"))]
-    pub format: Option<Option<Value>>,
-    /// Replaces the channel's `services`; `{}` removes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub services: Option<IndexMap<String, Service>>,
-    /// Replaces the channel's `before` steps; `[]` removes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<Vec<String>>,
-    /// Replaces the channel's `ready` check; `null` removes it.
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<Ready>"))]
-    pub ready: Option<Option<Ready>>,
-    /// Replaces the channel's `after` steps; `[]` removes them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub after: Option<Vec<String>>,
-}
-
-impl ChannelScenario {
-    /// Replaces each of `channel`'s fields this scenario sets.
-    fn apply(self, channel: &mut Channel) {
-        if let Some(sink) = self.sink {
-            channel.sink = sink;
-        }
-        if let Some(format) = self.format {
-            channel.format = format;
-        }
-        if let Some(services) = self.services {
-            channel.services = services;
-        }
-        if let Some(before) = self.before {
-            channel.before = before;
-        }
-        if let Some(ready) = self.ready {
-            channel.ready = ready;
-        }
-        if let Some(after) = self.after {
-            channel.after = after;
-        }
-    }
-}
-
-/// Deserializes a field that is present, even as `null`, as `Some`.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -612,8 +571,8 @@ mod tests {
                 "effects.user.limt",
             ),
             (
-                json!({ "effects": {}, "prototypes": { "p": { "scenarios": { "s": { "strat": "2024-01-01" } } } } }),
-                "prototypes.p.scenarios.s.strat",
+                json!({ "effects": {}, "prototypes": { "p": { "scenarios": {} } } }),
+                "prototypes.p.scenarios",
             ),
             (
                 json!({ "effects": {}, "generators": { "name": { "generator": { "type": "number" }, "typ": "x" } } }),
@@ -635,20 +594,6 @@ mod tests {
     fn legacy_keys_are_plain_unknown_fields_once_versioned() {
         let errors = parse(json!({ "version": 1, "phases": {}, "effects": {} })).unwrap_err();
         assert!(!errors[0].to_string().contains(MIGRATION_URL));
-    }
-
-    #[test]
-    fn top_level_scenarios_are_rejected_whatever_the_version() {
-        for spec in [
-            json!({ "scenarios": {}, "effects": {} }),
-            json!({ "version": 1, "scenarios": {}, "effects": {} }),
-        ] {
-            let errors = parse(spec).unwrap_err();
-            assert_eq!(
-                errors[0].to_string(),
-                "failed to parse `scenarios`: `the default prototype has no scenarios`"
-            );
-        }
     }
 
     fn channel_errors(channel: Value) -> String {
@@ -676,6 +621,10 @@ mod tests {
                 json!({ "sink": { "type": "stdout" }, "setup": { "before": ["true"] } }),
                 "setup",
             ),
+            (
+                json!({ "sink": { "type": "stdout" }, "scenarios": {} }),
+                "scenarios",
+            ),
         ] {
             let message = channel_errors(channel);
             assert!(
@@ -684,52 +633,5 @@ mod tests {
             );
             assert!(message.contains("unknown field"), "{message}");
         }
-    }
-
-    #[test]
-    fn a_channel_scenario_replaces_only_the_fields_it_sets() {
-        let spec = parse(json!({
-            "effects": {},
-            "channels": {
-                "db": {
-                    "sink": { "type": "stream", "command": "psql" },
-                    "format": { "type": "sql" },
-                    "services": { "pg": { "command": "postgres", "ready": { "command": "true" } } },
-                    "before": ["truncate"],
-                    "ready": { "command": "true" },
-                    "after": ["vacuum"],
-                    "scenarios": {
-                        "ci": {
-                            "sink": { "type": "stdout" },
-                            "services": {},
-                            "before": [],
-                            "ready": null
-                        }
-                    }
-                }
-            }
-        }))
-        .unwrap();
-
-        let db = &spec.with_scenario("ci").unwrap().channels["db"];
-        assert_eq!(db.sink.kind.as_deref(), Some("stdout"));
-        assert!(db.sink.fields.is_empty());
-        assert_eq!(db.format, Some(json!({ "type": "sql" })));
-        assert!(db.services.is_empty());
-        assert!(db.before.is_empty());
-        assert!(db.ready.is_none());
-        assert_eq!(db.after, ["vacuum"]);
-    }
-
-    #[test]
-    fn a_channel_scenario_rejects_unknown_fields() {
-        let message = channel_errors(json!({
-            "sink": { "type": "stdout" },
-            "scenarios": { "ci": { "setup": null } }
-        }));
-        assert!(
-            message.contains("`channels.db.scenarios.ci.setup`"),
-            "{message}"
-        );
     }
 }

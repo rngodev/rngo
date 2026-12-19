@@ -1,67 +1,5 @@
 {
   "$defs": {
-    "ChannelScenario": {
-      "additionalProperties": false,
-      "description": "Overrides of a channel's fields: each one set replaces the channel's, and the rest stay as\nwritten.",
-      "properties": {
-        "after": {
-          "description": "Replaces the channel's `after` steps; `[]` removes them.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "before": {
-          "description": "Replaces the channel's `before` steps; `[]` removes them.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "format": {
-          "description": "Replaces the channel's `format`; `null` removes it."
-        },
-        "ready": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ready"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Replaces the channel's `ready` check; `null` removes it."
-        },
-        "services": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Service"
-          },
-          "description": "Replaces the channel's `services`; `{}` removes them.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "sink": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Sink"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Replaces the channel's `sink`."
-        }
-      },
-      "type": "object"
-    },
     "Ready": {
       "additionalProperties": false,
       "description": "A readiness check: exactly one of `http` and `command`.",
@@ -155,13 +93,6 @@
         }
       ],
       "description": "A check that must pass after the `before` steps, before any input is sent."
-    },
-    "scenarios": {
-      "additionalProperties": {
-        "$ref": "#/$defs/ChannelScenario"
-      },
-      "description": "Named overrides of the channel's fields, applied by `rngo eval --scenario`.",
-      "type": "object"
     },
     "services": {
       "additionalProperties": {
