@@ -81,13 +81,13 @@ fn write_stdout_fixture(base: &Path, marker: &Path) {
     write_yaml(
         base.join(".rngo/channels/logger.yml"),
         &json!({
-            "type": "exec",
+            "sink": { "type": "exec" },
             "format": { "type": "template", "template": format!("touch {}", marker.display()) }
         }),
     );
     write_yaml(
         base.join(".rngo/channels/tail.yml"),
-        &json!({ "type": "stream", "command": format!("touch {}; cat", marker.display()) }),
+        &json!({ "sink": { "type": "stream", "command": format!("touch {}; cat", marker.display()) } }),
     );
 }
 
@@ -116,14 +116,20 @@ fn stdout_prints_instead_of_running_channels_and_records_the_rewritten_spec() {
         serde_json::from_str(&fs::read_to_string(base.join(".rngo/evals/last").join(name)).unwrap())
             .unwrap()
     };
-    assert_eq!(read("spec.json")["channels"]["logger"]["type"], "exec");
+    assert_eq!(
+        read("spec.json")["channels"]["logger"]["sink"]["type"],
+        "exec"
+    );
     let rewritten = read("spec.rewritten.json");
-    assert_eq!(rewritten["channels"]["logger"]["type"], "stdout");
+    assert_eq!(rewritten["channels"]["logger"]["sink"]["type"], "stdout");
     assert_eq!(
         rewritten["channels"]["logger"]["format"]["type"],
         "template"
     );
-    assert_eq!(rewritten["channels"]["tail"], json!({ "type": "stdout" }));
+    assert_eq!(
+        rewritten["channels"]["tail"],
+        json!({ "sink": { "type": "stdout" } })
+    );
 }
 
 #[test]
@@ -175,7 +181,7 @@ fn exec_channel_runs_command_per_event() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": { "type": "template", "template": command },
-            "type": "exec"
+            "sink": { "type": "exec" }
         }),
     );
 
@@ -218,7 +224,7 @@ fn exec_channel_runs_string_data_without_a_format() {
 
     write_yaml(
         base.join(".rngo/channels/logger.yml"),
-        &json!({ "type": "exec" }),
+        &json!({ "sink": { "type": "exec" } }),
     );
 
     eval(Some(base), EvalOptions::default()).unwrap();
@@ -273,7 +279,7 @@ fn exec_channel_records_output_when_command_fails() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": { "type": "template", "template": "exit 1" },
-            "type": "exec"
+            "sink": { "type": "exec" }
         }),
     );
 
@@ -331,7 +337,7 @@ fn stream_channel_does_not_drop_trailing_output() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": {},
-            "type": "stream", "command": stdin_passthrough()
+            "sink": { "type": "stream", "command": stdin_passthrough() }
         }),
     );
 
@@ -381,7 +387,7 @@ fn stream_channel_pipes_events_to_subprocess() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": {},
-            "type": "stream", "command": command
+            "sink": { "type": "stream", "command": command }
         }),
     );
 
@@ -429,7 +435,7 @@ fn template_format_is_written_to_a_stream_channel() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": { "type": "template", "template": "{{effect.key}} {{data.tag}} {{json data}}" },
-            "type": "stream", "command": command
+            "sink": { "type": "stream", "command": command }
         }),
     );
 
@@ -481,7 +487,7 @@ fn sql_format_uses_table_from_effect_metadata() {
         base.join(".rngo/channels/db.yml"),
         &json!({
             "format": { "type": "sql" },
-            "type": "stream", "command": command
+            "sink": { "type": "stream", "command": command }
         }),
     );
 
@@ -506,7 +512,7 @@ fn ping_spec(command: &str) -> serde_json::Value {
         "start": "2024-01-01",
         "end": "2024-01-04",
         "channels": {
-            "logger": { "format": {}, "type": "stream", "command": command }
+            "logger": { "format": {}, "sink": { "type": "stream", "command": command } }
         },
         "effects": {
             "ping": {
@@ -570,7 +576,7 @@ fn path_to_rngo_dir_merges_its_files() {
     let effect = spec["effects"]["ping"].take();
     write_yaml(rngo_dir.join("effects/ping.yml"), &effect);
     let mut channel = spec["channels"]["logger"].take();
-    channel["command"] = json!(append_stdin_to(&output));
+    channel["sink"]["command"] = json!(append_stdin_to(&output));
     write_yaml(rngo_dir.join("channels/logger.yml"), &channel);
     write_yaml(
         rngo_dir.join("spec.yml"),
@@ -720,7 +726,7 @@ fn generators_dir_yml_files_are_referenceable_by_type_name() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": {},
-            "type": "stream", "command": command
+            "sink": { "type": "stream", "command": command }
         }),
     );
 
@@ -953,7 +959,7 @@ fn channel_with_no_effects_is_an_output_source() {
     write_yaml(
         base.join(".rngo/channels/tail.yml"),
         &json!({
-            "type": "stream", "command": two_lines_command()
+            "sink": { "type": "stream", "command": two_lines_command() }
         }),
     );
 
@@ -1012,7 +1018,7 @@ fn dry_run_does_not_persist_or_run_channels() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": { "type": "template", "template": command },
-            "type": "exec"
+            "sink": { "type": "exec" }
         }),
     );
 
@@ -1160,7 +1166,7 @@ fn limit_caps_total_effects_produced() {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": { "type": "template", "template": command },
-            "type": "exec"
+            "sink": { "type": "exec" }
         }),
     );
 
@@ -1371,7 +1377,7 @@ fn write_timed_spec(base: &Path, end: &str, sent_log: &Path) {
         base.join(".rngo/channels/logger.yml"),
         &json!({
             "format": { "type": "template", "template": command },
-            "type": "exec"
+            "sink": { "type": "exec" }
         }),
     );
 
@@ -1541,7 +1547,7 @@ fn stream_channel_whose_command_dies_fails_the_run_with_status_and_stderr() {
     );
     write_yaml(
         base.join(".rngo/channels/db.yml"),
-        &json!({ "type": "stream", "command": "echo 'connection refused' >&2; exit 2" }),
+        &json!({ "sink": { "type": "stream", "command": "echo 'connection refused' >&2; exit 2" } }),
     );
 
     let error = eval(Some(base), EvalOptions::default())
@@ -1815,7 +1821,7 @@ fn batch_channel_loads_every_logged_input_and_deletes_its_files() {
     let loaded = base.join("loaded");
     write_batch_fixture(
         base,
-        json!({ "type": "batch", "command": append_stdin_to(&loaded), "size": 3 }),
+        json!({ "sink": { "type": "batch", "command": append_stdin_to(&loaded), "size": 3 } }),
     );
 
     assert!(eval(Some(base), EvalOptions::default()).unwrap());
@@ -1836,7 +1842,10 @@ fn a_failed_batch_fails_the_run_and_keeps_its_file() {
     } else {
         "cat > /dev/null; echo 'no such table' >&2; exit 3"
     };
-    write_batch_fixture(base, json!({ "type": "batch", "command": command }));
+    write_batch_fixture(
+        base,
+        json!({ "sink": { "type": "batch", "command": command } }),
+    );
 
     let error = eval(Some(base), EvalOptions::default())
         .unwrap_err()
@@ -1864,7 +1873,7 @@ fn stdout_writes_no_batch_files() {
     let loaded = base.join("loaded");
     write_batch_fixture(
         base,
-        json!({ "type": "batch", "command": append_stdin_to(&loaded) }),
+        json!({ "sink": { "type": "batch", "command": append_stdin_to(&loaded) } }),
     );
 
     eval(
@@ -1886,7 +1895,7 @@ fn dry_run_rejects_a_batch_size_that_isnt_positive() {
     let base = tmp.path();
     write_batch_fixture(
         base,
-        json!({ "type": "batch", "command": "cat", "size": 0 }),
+        json!({ "sink": { "type": "batch", "command": "cat", "size": 0 } }),
     );
 
     let error = eval(
@@ -1899,7 +1908,7 @@ fn dry_run_rejects_a_batch_size_that_isnt_positive() {
     .unwrap_err()
     .to_string();
 
-    assert!(error.contains("channels.db.size"), "{error}");
+    assert!(error.contains("channels.db.sink.size"), "{error}");
 }
 
 /// A `.rngo` dir whose `spec.yml` defines prototype `api` (writing to `logger`, which appends to
@@ -1915,7 +1924,7 @@ fn prototype_rngo_dir(base: &Path, output: &Path) -> std::path::PathBuf {
         &json!({
             "seed": 1,
             "channels": {
-                "logger": { "format": {}, "type": "stream", "command": append_stdin_to(output) }
+                "logger": { "format": {}, "sink": { "type": "stream", "command": append_stdin_to(output) } }
             },
             "prototypes": { "api": api, "quiet": window }
         }),
@@ -2037,7 +2046,8 @@ fn nested_effect_subdirectories_are_an_error_naming_the_file() {
     );
 }
 
-/// A spec whose `ping` effect sends one input to channel `db`, an `exec` channel with `setup`.
+/// A spec whose `ping` effect sends one input to channel `db`, an `exec` channel with the setup
+/// fields in `setup` (`services`, `before`, `ready`, `after`).
 fn write_setup_fixture(base: &Path, setup: serde_json::Value) {
     fs::create_dir_all(base.join(".rngo/channels")).unwrap();
     write_yaml(
@@ -2055,10 +2065,12 @@ fn write_setup_fixture(base: &Path, setup: serde_json::Value) {
             }
         }),
     );
-    write_yaml(
-        base.join(".rngo/channels/db.yml"),
-        &json!({ "type": "exec", "setup": setup }),
-    );
+    let mut channel = json!({ "sink": { "type": "exec" } });
+    channel
+        .as_object_mut()
+        .unwrap()
+        .extend(setup.as_object().unwrap().clone());
+    write_yaml(base.join(".rngo/channels/db.yml"), &channel);
 }
 
 fn setup_rows(base: &Path) -> Vec<serde_json::Value> {
@@ -2207,12 +2219,12 @@ fn dry_run_reports_malformed_setup_without_running_any() {
     .unwrap_err()
     .to_string();
 
-    assert!(error.contains("channels.db.setup.ready"), "{error}");
+    assert!(error.contains("channels.db.ready"), "{error}");
     assert!(!trace.exists());
 }
 
 #[test]
-fn a_scenario_can_remove_a_channels_setup() {
+fn a_scenario_can_clear_a_channels_setup() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     let trace = base.join("trace");
@@ -2221,9 +2233,9 @@ fn a_scenario_can_remove_a_channels_setup() {
     write_yaml(
         base.join(".rngo/channels/db.yml"),
         &json!({
-            "type": "exec",
-            "setup": { "before": [echo_to("before", &trace)] },
-            "scenarios": { "ci": { "setup": null } }
+            "sink": { "type": "exec" },
+            "before": [echo_to("before", &trace)],
+            "scenarios": { "ci": { "before": [] } }
         }),
     );
 
@@ -2252,7 +2264,7 @@ fn sign_in_spec(base: &Path) {
             "end": "2024-01-02",
             "channels": {
                 "api": {
-                    "type": "exec",
+                    "sink": { "type": "exec" },
                     "format": {
                         "type": "template",
                         "template": "echo signing in; echo '{\"session\": \"{{data.user}}-session\"}'"

@@ -87,8 +87,8 @@ fn read_lines(path: &Path) -> Vec<String> {
 
 /// A spec whose `ping` effect sends to channel `used`; `unused` gets no inputs.
 fn spec_with(used: Value, unused: Value) -> spec::Spec {
-    let mut used_channel = json!({ "type": "stdout" });
-    let mut unused_channel = json!({ "type": "stdout" });
+    let mut used_channel = json!({ "sink": { "type": "stdout" } });
+    let mut unused_channel = json!({ "sink": { "type": "stdout" } });
     used_channel
         .as_object_mut()
         .unwrap()
@@ -129,7 +129,7 @@ fn proxy_builder(spec: &spec::Spec, log: &Arc<Recording>) -> ProxyBuilder {
 fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "setup": {
+        json!({
             "services": {
                 "server": {
                     "command": format!("{}; echo listening; echo 'warming up' >&2; exec sleep 30", trace.append("service")),
@@ -139,7 +139,7 @@ fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() 
             "before": [trace.append("before"), "echo truncated"],
             "ready": { "command": trace.has("before") },
             "after": [trace.append("after")]
-        }}),
+        }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -201,13 +201,13 @@ fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() 
 fn a_failed_before_step_fails_the_build_and_still_tears_down() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "setup": {
+        json!({
             "services": {
                 "server": { "command": "exec sleep 30", "ready": { "command": "true" } }
             },
             "before": ["echo 'no database' >&2; exit 3", trace.append("never")],
             "after": [trace.append("after")]
-        }}),
+        }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -228,7 +228,7 @@ fn a_failed_before_step_fails_the_build_and_still_tears_down() {
 #[test]
 fn a_ready_check_that_never_passes_times_out() {
     let spec = spec_with(
-        json!({ "setup": { "ready": { "command": "echo 'not yet' >&2; false", "timeout": "500ms" } } }),
+        json!({ "ready": { "command": "echo 'not yet' >&2; false", "timeout": "500ms" } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -244,9 +244,9 @@ fn a_ready_check_that_never_passes_times_out() {
 #[test]
 fn a_service_that_exits_before_it_is_ready_fails_at_once() {
     let spec = spec_with(
-        json!({ "setup": { "services": {
+        json!({ "services": {
             "server": { "command": "echo 'port taken' >&2; exit 1", "ready": { "command": "false" } }
-        } } }),
+        } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -266,10 +266,10 @@ fn a_service_that_exits_before_it_is_ready_fails_at_once() {
 fn a_service_that_exits_mid_eval_is_reported_without_failing_finish() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "setup": { "services": { "server": {
+        json!({ "services": { "server": {
             "command": format!("{}; sleep 0.2; exit 4", trace.append("up")),
             "ready": { "command": trace.has("up") }
-        } } } }),
+        } } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -292,7 +292,7 @@ fn a_service_that_exits_mid_eval_is_reported_without_failing_finish() {
 fn a_failed_after_step_is_reported_and_later_ones_still_run() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "setup": { "after": ["exit 2", trace.append("second")] } }),
+        json!({ "after": ["exit 2", trace.append("second")] }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -312,7 +312,7 @@ fn a_channel_no_effect_sends_to_runs_no_setup() {
     let trace = Trace::new();
     let spec = spec_with(
         json!({}),
-        json!({ "setup": { "before": [trace.append("before")], "after": [trace.append("after")] } }),
+        json!({ "before": [trace.append("before")], "after": [trace.append("after")] }),
     );
     let log = Arc::new(Recording::default());
 
@@ -331,7 +331,7 @@ fn a_channel_sent_to_through_its_prototype_runs_its_setup() {
             "ping": { "prototype": "backfill", "generator": { "type": "constant", "value": 1 } }
         },
         "channels": {
-            "db": { "type": "stdout", "setup": { "before": [trace.append("before")] } }
+            "db": { "sink": { "type": "stdout" }, "before": [trace.append("before")] }
         }
     }))
     .unwrap();
@@ -350,10 +350,10 @@ fn a_channel_sent_to_through_its_prototype_runs_its_setup() {
 fn dropping_a_proxy_without_finishing_still_tears_down() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "setup": {
+        json!({
             "services": { "server": { "command": "exec sleep 30", "ready": { "command": "true" } } },
             "after": [trace.append("after")]
-        } }),
+        }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -366,7 +366,7 @@ fn dropping_a_proxy_without_finishing_still_tears_down() {
 #[test]
 fn stopping_during_a_ready_wait_fails_setup_promptly() {
     let spec = spec_with(
-        json!({ "setup": { "ready": { "command": "false", "timeout": "1m" } } }),
+        json!({ "ready": { "command": "false", "timeout": "1m" } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -414,7 +414,7 @@ fn an_http_ready_check_reads_the_url_from_the_environment() {
         )
     };
     let spec = spec_with(
-        json!({ "setup": { "ready": { "http": "${RNGO_SETUP_TEST_BASE_URL}/api/health", "timeout": "10s" } } }),
+        json!({ "ready": { "http": "${RNGO_SETUP_TEST_BASE_URL}/api/health", "timeout": "10s" } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -427,14 +427,14 @@ fn an_http_ready_check_reads_the_url_from_the_environment() {
 }
 
 #[test]
-fn a_scenario_removes_or_replaces_a_channels_setup() {
+fn a_scenario_clears_or_replaces_a_channels_setup() {
     let trace = Trace::new();
     let spec = spec_with(
         json!({
-            "setup": { "before": [trace.append("default")] },
+            "before": [trace.append("default")],
             "scenarios": {
-                "ci": { "setup": null },
-                "forced": { "setup": { "before": [trace.append("forced")] } }
+                "ci": { "before": [] },
+                "forced": { "before": [trace.append("forced")] }
             }
         }),
         json!({}),
@@ -461,34 +461,31 @@ fn a_scenario_removes_or_replaces_a_channels_setup() {
 #[test]
 fn malformed_setup_is_a_parse_error_at_its_path() {
     let spec = spec_with(
-        json!({ "setup": {
+        json!({
             "services": { "server": { "command": "true", "ready": { "http": "http://x", "command": "true" } } },
             "ready": { "command": "true", "timeout": "soon" }
-        }}),
+        }),
         json!({}),
     );
 
     let errors = error_of(Dialect::primitive().parse_proxy(&spec));
 
     assert!(
-        errors.contains("channels.used.setup.services.server.ready"),
+        errors.contains("channels.used.services.server.ready"),
         "{errors}"
     );
     assert!(
         errors.contains("set exactly one of `http` and `command`"),
         "{errors}"
     );
-    assert!(
-        errors.contains("channels.used.setup.ready.timeout"),
-        "{errors}"
-    );
+    assert!(errors.contains("channels.used.ready.timeout"), "{errors}");
 }
 
 #[test]
 fn unknown_setup_fields_are_rejected() {
     let error = spec::from_value(json!({
         "effects": {},
-        "channels": { "db": { "type": "stdout", "setup": { "befor": ["true"] } } }
+        "channels": { "db": { "sink": { "type": "stdout" }, "befor": ["true"] } }
     }))
     .unwrap_err()
     .to_string();

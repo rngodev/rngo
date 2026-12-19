@@ -74,6 +74,11 @@ fn legacy_key(spec: &Value) -> Option<Vec<String>> {
             }
         }
     }
+    for (name, channel) in section("channels") {
+        if channel.get("target").is_some() {
+            return Some(vec!["channels".into(), name.clone(), "target".into()]);
+        }
+    }
     None
 }
 
@@ -147,9 +152,7 @@ impl Spec {
         for channel in spec.channels.values_mut() {
             if let Some(scenario) = channel.scenarios.get(name).cloned() {
                 found = true;
-                if let Some(setup) = scenario.setup {
-                    channel.setup = setup;
-                }
+                scenario.apply(channel);
             }
         }
         if found {
@@ -298,41 +301,20 @@ pub struct GeneratorType {
     pub generator: Generator,
 }
 
-/// Where inputs are delivered: a `type` plus that type's own fields.
+/// Where inputs go: a `sink` that delivers them, an optional `format` for them, and the commands
+/// rngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-#[non_exhaustive]
-pub struct Channel {
-    /// The channel type. Built in: `stream` (one long-lived `command`, one line per input on its
-    /// stdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and
-    /// `batch` (appends inputs to a file in the run directory and runs `command` on each full
-    /// file, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the
-    /// inputs per batch, 10000 by default, and a partial batch is sent before the run switches to
-    /// another channel or waits in `--realtime`; `split: effect` writes
-    /// one file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,
-    /// `RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and
-    /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted). Each accepts an optional `format`.
-    #[serde(rename = "type")]
-    pub kind: Option<String>,
-    /// Commands rngo runs around an eval that sends inputs to this channel: services and `before`
-    /// steps first, then a `ready` check, before any input is sent; `after` steps once it ends.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup: Option<Setup>,
-    /// Named overrides of `setup`, applied by `rngo eval --scenario`.
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub scenarios: IndexMap<String, ChannelScenario>,
-    #[serde(flatten)]
-    pub fields: IndexMap<String, Value>,
-}
-
-/// A channel's setup: what rngo runs before its first input and after the eval.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct Setup {
-    /// Long-running processes, by name, started first and stopped when the eval ends.
+pub struct Channel {
+    /// How the channel delivers inputs.
+    pub sink: Sink,
+    /// How each input is rendered before the sink gets it: a `type` plus that type's own fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Value>,
+    /// Long-running processes, by name, started before the `before` steps and stopped when the
+    /// eval ends.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub services: IndexMap<String, Service>,
     /// Commands run in order, each to completion, once the services are ready; one that exits
@@ -345,9 +327,72 @@ pub struct Setup {
     /// Commands run in order once the eval ends, however it ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<String>,
+    /// Named overrides of the channel's fields, applied by `rngo eval --scenario`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub scenarios: IndexMap<String, ChannelScenario>,
 }
 
-/// A long-running process a channel's setup starts.
+impl Channel {
+    /// A channel with `sink` and nothing else.
+    pub fn new(sink: Sink) -> Self {
+        Channel {
+            sink,
+            format: None,
+            services: IndexMap::new(),
+            before: vec![],
+            ready: None,
+            after: vec![],
+            scenarios: IndexMap::new(),
+        }
+    }
+
+    /// Whether the channel has any of `services`, `before`, `ready` or `after`.
+    pub fn has_setup(&self) -> bool {
+        !self.services.is_empty()
+            || !self.before.is_empty()
+            || self.ready.is_some()
+            || !self.after.is_empty()
+    }
+}
+
+/// How a channel delivers inputs: a `type` plus that type's own fields.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct Sink {
+    /// The sink type. Built in: `stream` (one long-lived `command`, one line per input on its
+    /// stdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and
+    /// `batch` (appends inputs to a file in the run directory and runs `command` on each full
+    /// file, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the
+    /// inputs per batch, 10000 by default, and a partial batch is sent before the run switches to
+    /// another channel or waits in `--realtime`; `split: effect` writes
+    /// one file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,
+    /// `RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and
+    /// `RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted).
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    #[serde(flatten)]
+    pub fields: IndexMap<String, Value>,
+}
+
+impl Sink {
+    /// A sink of type `kind` with no fields.
+    pub fn new(kind: impl Into<String>) -> Self {
+        Sink {
+            kind: Some(kind.into()),
+            fields: IndexMap::new(),
+        }
+    }
+
+    /// Sets the field `key`.
+    pub fn field(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.fields.insert(key.into(), value.into());
+        self
+    }
+}
+
+/// A long-running process a channel starts before its first input.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -377,20 +422,65 @@ pub struct Ready {
     pub timeout: Option<String>,
 }
 
-/// Overrides of a channel's `setup`.
+/// Overrides of a channel's fields: each one set replaces the channel's, and the rest stay as
+/// written.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ChannelScenario {
-    /// Replaces the channel's setup; `null` removes it.
+    /// Replaces the channel's `sink`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sink: Option<Sink>,
+    /// Replaces the channel's `format`; `null` removes it.
     #[serde(
         default,
         deserialize_with = "present",
         skip_serializing_if = "Option::is_none"
     )]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<Setup>"))]
-    pub setup: Option<Option<Setup>>,
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Value>"))]
+    pub format: Option<Option<Value>>,
+    /// Replaces the channel's `services`; `{}` removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<IndexMap<String, Service>>,
+    /// Replaces the channel's `before` steps; `[]` removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Vec<String>>,
+    /// Replaces the channel's `ready` check; `null` removes it.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<Ready>"))]
+    pub ready: Option<Option<Ready>>,
+    /// Replaces the channel's `after` steps; `[]` removes them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<String>>,
+}
+
+impl ChannelScenario {
+    /// Replaces each of `channel`'s fields this scenario sets.
+    fn apply(self, channel: &mut Channel) {
+        if let Some(sink) = self.sink {
+            channel.sink = sink;
+        }
+        if let Some(format) = self.format {
+            channel.format = format;
+        }
+        if let Some(services) = self.services {
+            channel.services = services;
+        }
+        if let Some(before) = self.before {
+            channel.before = before;
+        }
+        if let Some(ready) = self.ready {
+            channel.ready = ready;
+        }
+        if let Some(after) = self.after {
+            channel.after = after;
+        }
+    }
 }
 
 /// Deserializes a field that is present, even as `null`, as `Some`.
@@ -506,6 +596,7 @@ mod tests {
             json!({ "phases": {}, "effects": {} }),
             json!({ "schemas": {}, "effects": {} }),
             json!({ "effects": {}, "prototypes": { "p": { "effects": [] } } }),
+            json!({ "effects": {}, "channels": { "c": { "target": { "type": "stdout" } } } }),
         ];
         for spec in specs {
             let errors = parse(spec).unwrap_err();
@@ -558,5 +649,87 @@ mod tests {
                 "failed to parse `scenarios`: `the default prototype has no scenarios`"
             );
         }
+    }
+
+    fn channel_errors(channel: Value) -> String {
+        parse(json!({ "version": 1, "effects": {}, "channels": { "db": channel } }))
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_channel_needs_a_sink() {
+        let message = channel_errors(json!({ "before": ["true"] }));
+        assert!(message.contains("`channels.db`"), "{message}");
+        assert!(message.contains("missing field `sink`"), "{message}");
+    }
+
+    #[test]
+    fn a_channel_rejects_sink_fields_and_setup_at_its_top_level() {
+        for (channel, field) in [
+            (json!({ "type": "stdout" }), "type"),
+            (
+                json!({ "sink": { "type": "stream" }, "command": "cat" }),
+                "command",
+            ),
+            (
+                json!({ "sink": { "type": "stdout" }, "setup": { "before": ["true"] } }),
+                "setup",
+            ),
+        ] {
+            let message = channel_errors(channel);
+            assert!(
+                message.contains(&format!("`channels.db.{field}`")),
+                "{message}"
+            );
+            assert!(message.contains("unknown field"), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_channel_scenario_replaces_only_the_fields_it_sets() {
+        let spec = parse(json!({
+            "effects": {},
+            "channels": {
+                "db": {
+                    "sink": { "type": "stream", "command": "psql" },
+                    "format": { "type": "sql" },
+                    "services": { "pg": { "command": "postgres", "ready": { "command": "true" } } },
+                    "before": ["truncate"],
+                    "ready": { "command": "true" },
+                    "after": ["vacuum"],
+                    "scenarios": {
+                        "ci": {
+                            "sink": { "type": "stdout" },
+                            "services": {},
+                            "before": [],
+                            "ready": null
+                        }
+                    }
+                }
+            }
+        }))
+        .unwrap();
+
+        let db = &spec.with_scenario("ci").unwrap().channels["db"];
+        assert_eq!(db.sink.kind.as_deref(), Some("stdout"));
+        assert!(db.sink.fields.is_empty());
+        assert_eq!(db.format, Some(json!({ "type": "sql" })));
+        assert!(db.services.is_empty());
+        assert!(db.before.is_empty());
+        assert!(db.ready.is_none());
+        assert_eq!(db.after, ["vacuum"]);
+    }
+
+    #[test]
+    fn a_channel_scenario_rejects_unknown_fields() {
+        let message = channel_errors(json!({
+            "sink": { "type": "stdout" },
+            "scenarios": { "ci": { "setup": null } }
+        }));
+        assert!(
+            message.contains("`channels.db.scenarios.ci.setup`"),
+            "{message}"
+        );
     }
 }

@@ -115,18 +115,18 @@ impl ChannelParser for ExecParser {
         channel: &spec::Channel,
         context: &ChannelParseContext,
     ) -> Result<Box<dyn ChannelBuilder>, ParseErrors> {
-        if channel.fields.contains_key("command") {
+        if channel.sink.fields.contains_key("command") {
             return Err(ParseError::invalid(
                 "exec no longer takes a command; set the channel's format to a template \
                           format, or have the effect produce the command as a string, instead",
             )
-            .at(["command"])
+            .at(["sink", "command"])
             .into());
         }
 
         let mut builder = ExecBuilder::default();
 
-        if let Some(value) = channel.fields.get("format")
+        if let Some(value) = channel.format.as_ref()
             && let Some(format) = context.parse_format(&["format"], value)?
         {
             builder = builder.format(format);

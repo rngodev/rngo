@@ -149,12 +149,13 @@ pub struct StepFailure {
     pub exit_status: Option<i32>,
 }
 
-/// Parses a spec channel's `setup`; error paths are relative to it.
-pub(crate) fn parse(setup: &spec::Setup) -> Result<Setup, ParseErrors> {
+/// Parses a spec channel's `services`, `before`, `ready` and `after`; error paths are relative to
+/// the channel.
+pub(crate) fn parse(channel: &spec::Channel) -> Result<Setup, ParseErrors> {
     let mut errors: Vec<ParseError> = vec![];
     let mut parsed = Setup::new();
 
-    for (name, service) in &setup.services {
+    for (name, service) in &channel.services {
         match parse_ready(&service.ready) {
             Ok(ready) => parsed = parsed.service(name, Service::new(&service.command, ready)),
             Err(e) => errors.extend(
@@ -163,16 +164,16 @@ pub(crate) fn parse(setup: &spec::Setup) -> Result<Setup, ParseErrors> {
             ),
         }
     }
-    for command in &setup.before {
+    for command in &channel.before {
         parsed = parsed.before(command);
     }
-    if let Some(ready) = &setup.ready {
+    if let Some(ready) = &channel.ready {
         match parse_ready(ready) {
             Ok(ready) => parsed = parsed.ready(ready),
             Err(e) => errors.extend(e.into_iter().map(|e| e.prefixed(&["ready"]))),
         }
     }
-    for command in &setup.after {
+    for command in &channel.after {
         parsed = parsed.after(command);
     }
 

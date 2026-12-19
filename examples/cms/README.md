@@ -22,7 +22,7 @@ just rngo-run
 
 This generates ~365 authors and ~1000 posts over the past year and bulk-loads them into Postgres. Requires `psql` to be installed locally and `DATABASE_URL` to be set in your environment (or `.env`).
 
-The `db` channel (`.rngo/channels/db.yml`) is a `batch` channel with the `csv` format and `split: effect`: it writes one CSV file per table and loads each with `psql`'s `\copy`, authors before posts, since posts reference them. The files wait under `.rngo/evals/<run>/batches/db/` and are deleted once loaded. If a load fails, the run stops and keeps the failed file and the ones after it, so you can inspect them.
+The `db` channel (`.rngo/channels/db.yml`) has a `batch` sink with `split: effect` and the `csv` format: it writes one CSV file per table and loads each with `psql`'s `\copy`, authors before posts, since posts reference them. The files wait under `.rngo/evals/<run>/batches/db/` and are deleted once loaded. If a load fails, the run stops and keeps the failed file and the ones after it, so you can inspect them.
 
 It will also generate a handful of API requests against the `GET /posts/slug/:slug` endpoint. The `api` channel calls `curl -f`, so a request for a post that isn't in the database yet (a 404) is an error, and `no-errors` fails. The `db` channel loads any pending posts before each request, so they should always be found.
 

@@ -1,2 +1,3 @@
-type: stream
-command: tail -F logs/app.log
+sink:
+  type: stream
+  command: tail -F logs/app.log

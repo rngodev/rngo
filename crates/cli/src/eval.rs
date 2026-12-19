@@ -403,14 +403,9 @@ fn file_name(path: &Path) -> Result<String, Box<dyn Error>> {
 fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
     let mut spec = spec.clone();
     for channel in spec.channels.values_mut() {
-        let format = channel.fields.get("format").cloned();
-        channel.kind = Some("stdout".into());
-        channel.setup = None;
-        channel.scenarios.clear();
-        channel.fields.clear();
-        channel
-            .fields
-            .extend(format.map(|f| ("format".to_string(), f)));
+        let mut stdout = spec::Channel::new(spec::Sink::new("stdout"));
+        stdout.format = channel.format.take();
+        *channel = stdout;
     }
     spec
 }

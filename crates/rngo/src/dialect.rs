@@ -53,7 +53,7 @@ impl Dialect {
         self
     }
 
-    /// Adds a parser for a channel `type`, alongside the dialect's existing ones.
+    /// Adds a parser for a channel's `sink.type`, alongside the dialect's existing ones.
     pub fn with_channel_parser(mut self, parser: impl ChannelParser + 'static) -> Self {
         Arc::get_mut(&mut self.channel_parsers)
             .expect("channel parsers are only shared during a parse")
@@ -285,33 +285,20 @@ impl Dialect {
         let used = used_channels(spec);
 
         for (key, channel) in &spec.channels {
-            if let Some(channel_setup) = &channel.setup {
-                match setup::parse(channel_setup) {
+            if channel.has_setup() {
+                match setup::parse(channel) {
                     Ok(parsed) if used.contains(key.as_str()) => {
                         proxy_builder = proxy_builder.setup(key.clone(), parsed);
                     }
                     Ok(_) => {}
-                    Err(e) => errors.extend(
-                        e.into_iter()
-                            .map(|e| e.prefixed(&["channels", key, "setup"])),
-                    ),
-                }
-            }
-            if channel.fields.contains_key("target") {
-                errors.push(
-                    ParseError::invalid(
-                        "channels no longer take a target; set `type` (and e.g. `command`) \
-                              directly on the channel",
-                    )
-                    .at(["channels", key.as_str(), "target"]),
-                );
-            } else {
-                match self.parse_channel(channel, &formats) {
-                    Ok(channel_builder) => {
-                        proxy_builder = proxy_builder.channel(key.clone(), channel_builder);
-                    }
                     Err(e) => errors.extend(e.into_iter().map(|e| e.prefixed(&["channels", key]))),
                 }
+            }
+            match self.parse_channel(channel, &formats) {
+                Ok(channel_builder) => {
+                    proxy_builder = proxy_builder.channel(key.clone(), channel_builder);
+                }
+                Err(e) => errors.extend(e.into_iter().map(|e| e.prefixed(&["channels", key]))),
             }
         }
 
@@ -432,22 +419,22 @@ impl Dialect {
         let matching: Vec<_> = self
             .channel_parsers
             .iter()
-            .filter(|p| channel.kind.as_deref() == Some(p.key()))
+            .filter(|p| channel.sink.kind.as_deref() == Some(p.key()))
             .collect();
 
         match matching.as_slice() {
             [parser] => parser.parse(channel, formats),
             [] => Err(ParseError::new(ParseErrorKind::UnknownType {
-                kind: "channel",
-                found: channel.kind.clone(),
+                kind: "sink",
+                found: channel.sink.kind.clone(),
             })
-            .at(["type"])
+            .at(["sink", "type"])
             .into()),
             _ => Err(ParseError::new(ParseErrorKind::AmbiguousType {
-                kind: "channel",
+                kind: "sink",
                 count: matching.len(),
             })
-            .at(["type"])
+            .at(["sink", "type"])
             .into()),
         }
     }
@@ -520,7 +507,7 @@ mod tests {
 
     #[test]
     fn format_errors_name_the_channel() {
-        let channel = serde_json::json!({ "type": "stream", "command": "cat" });
+        let channel = serde_json::json!({ "sink": { "type": "stream", "command": "cat" } });
         for format in [
             serde_json::json!({ "type": "template" }),
             serde_json::json!({ "type": "template", "template": 1 }),
@@ -542,34 +529,25 @@ mod tests {
     #[test]
     fn exec_command_is_rejected_with_a_pointer_to_format() {
         let errors = proxy_errors(serde_json::json!({
-            "logger": { "type": "exec", "command": "echo hi" }
+            "logger": { "sink": { "type": "exec", "command": "echo hi" } }
         }));
-        assert_eq!(paths(&errors), vec!["channels.logger.command"]);
+        assert_eq!(paths(&errors), vec!["channels.logger.sink.command"]);
         assert!(errors[0].to_string().contains("format"));
     }
 
     #[test]
-    fn nested_target_is_rejected_with_a_pointer_to_the_flat_form() {
-        let errors = proxy_errors(serde_json::json!({
-            "logger": { "target": { "type": "stream", "command": "cat" } }
-        }));
-        assert_eq!(paths(&errors), vec!["channels.logger.target"]);
-        assert!(errors[0].to_string().contains("type"));
-    }
-
-    #[test]
-    fn unknown_channel_type_names_the_type_field() {
-        let errors = proxy_errors(serde_json::json!({ "logger": { "type": "nope" } }));
+    fn unknown_sink_type_names_the_type_field() {
+        let errors = proxy_errors(serde_json::json!({ "logger": { "sink": { "type": "nope" } } }));
         assert_eq!(
             errors.to_string(),
-            "failed to parse `channels.logger.type`: `unknown channel type \"nope\"`"
+            "failed to parse `channels.logger.sink.type`: `unknown sink type \"nope\"`"
         );
     }
 
     #[test]
     fn unknown_format_type_names_the_type_field() {
         let errors = proxy_errors(serde_json::json!({
-            "logger": { "type": "stdout", "format": { "type": "nope" } }
+            "logger": { "sink": { "type": "stdout" }, "format": { "type": "nope" } }
         }));
         assert_eq!(
             errors.to_string(),

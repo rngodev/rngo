@@ -86,7 +86,7 @@ impl ChannelParser for StdoutParser {
     ) -> Result<Box<dyn ChannelBuilder>, ParseErrors> {
         let mut builder = StdoutBuilder::default();
 
-        if let Some(value) = channel.fields.get("format")
+        if let Some(value) = channel.format.as_ref()
             && let Some(format) = context.parse_format(&["format"], value)?
         {
             builder = builder.format(format);

@@ -6,17 +6,15 @@ fn spec(prototypes: Value, effects: Value) -> Value {
         "seed": 1,
         "start": "2024-01-01",
         "end": "2024-01-11",
-        "channels": { "db": { "type": "stdout" }, "api": { "type": "stdout" } },
+        "channels": { "db": { "sink": { "type": "stdout" } }, "api": { "sink": { "type": "stdout" } } },
         "prototypes": prototypes,
-        "effects": effects,
-    })
+        "effects": effects,})
 }
 
 fn effect(prototype: Option<&str>, extra: Value) -> Value {
     let mut effect = json!({
         "trigger": "hz(1, day)",
-        "generator": { "type": "constant", "value": 1 },
-    });
+        "generator": { "type": "constant", "value": 1 },});
     if let Some(prototype) = prototype {
         effect["prototype"] = json!(prototype);
     }
@@ -191,8 +189,7 @@ fn a_prototype_limit_caps_its_effects_unless_they_set_their_own() {
         json!({ "few": { "start": "2024-01-01", "limit": 3 } }),
         json!({
             "a": effect(Some("few"), json!({})),
-            "b": effect(Some("few"), json!({ "limit": 2 })),
-        }),
+            "b": effect(Some("few"), json!({ "limit": 2 })),}),
     );
     assert_eq!(dates(value.clone(), "a").len(), 3);
     assert_eq!(dates(value, "b").len(), 2);
@@ -299,8 +296,7 @@ fn scenario_patches_only_prototypes_defining_it() {
     let value = spec(
         json!({
             "p": { "start": "2024-01-05", "scenarios": { "long": { "start": "2024-01-03" } } },
-            "q": { "start": "2024-01-05" },
-        }),
+            "q": { "start": "2024-01-05" },}),
         json!({}),
     );
     let parsed = rngo::spec::from_value(value).unwrap();

@@ -1,51 +1,119 @@
 {
   "$defs": {
     "Channel": {
-      "additionalProperties": true,
-      "description": "Where inputs are delivered: a `type` plus that type's own fields.",
+      "additionalProperties": false,
+      "description": "Where inputs go: a `sink` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).",
       "properties": {
+        "after": {
+          "description": "Commands run in order once the eval ends, however it ends.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "before": {
+          "description": "Commands run in order, each to completion, once the services are ready; one that exits\nnon-zero stops the eval.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "format": {
+          "description": "How each input is rendered before the sink gets it: a `type` plus that type's own fields."
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ready"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A check that must pass after the `before` steps, before any input is sent."
+        },
         "scenarios": {
           "additionalProperties": {
             "$ref": "#/$defs/ChannelScenario"
           },
-          "description": "Named overrides of `setup`, applied by `rngo eval --scenario`.",
+          "description": "Named overrides of the channel's fields, applied by `rngo eval --scenario`.",
           "type": "object"
         },
-        "setup": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Setup"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Commands rngo runs around an eval that sends inputs to this channel: services and `before`\nsteps first, then a `ready` check, before any input is sent; `after` steps once it ends."
+        "services": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Service"
+          },
+          "description": "Long-running processes, by name, started before the `before` steps and stopped when the\neval ends.",
+          "type": "object"
         },
-        "type": {
-          "description": "The channel type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted). Each accepts an optional `format`.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "sink": {
+          "$ref": "#/$defs/Sink",
+          "description": "How the channel delivers inputs."
         }
       },
+      "required": [
+        "sink"
+      ],
       "type": "object"
     },
     "ChannelScenario": {
       "additionalProperties": false,
-      "description": "Overrides of a channel's `setup`.",
+      "description": "Overrides of a channel's fields: each one set replaces the channel's, and the rest stay as\nwritten.",
       "properties": {
-        "setup": {
+        "after": {
+          "description": "Replaces the channel's `after` steps; `[]` removes them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "before": {
+          "description": "Replaces the channel's `before` steps; `[]` removes them.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "Replaces the channel's `format`; `null` removes it."
+        },
+        "ready": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Setup"
+              "$ref": "#/$defs/Ready"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Replaces the channel's setup; `null` removes it."
+          "description": "Replaces the channel's `ready` check; `null` removes it."
+        },
+        "services": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Service"
+          },
+          "description": "Replaces the channel's `services`; `{}` removes them.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "sink": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Replaces the channel's `sink`."
         }
       },
       "type": "object"
@@ -228,7 +296,7 @@
     },
     "Service": {
       "additionalProperties": false,
-      "description": "A long-running process a channel's setup starts.",
+      "description": "A long-running process a channel starts before its first input.",
       "properties": {
         "command": {
           "description": "The shell command that runs the service.",
@@ -245,49 +313,24 @@
       ],
       "type": "object"
     },
-    "Setup": {
-      "additionalProperties": false,
-      "description": "A channel's setup: what rngo runs before its first input and after the eval.",
-      "properties": {
-        "after": {
-          "description": "Commands run in order once the eval ends, however it ends.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "before": {
-          "description": "Commands run in order, each to completion, once the services are ready; one that exits\nnon-zero stops the eval.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "ready": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ready"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "A check that must pass after the `before` steps, before any input is sent."
-        },
-        "services": {
-          "additionalProperties": {
-            "$ref": "#/$defs/Service"
-          },
-          "description": "Long-running processes, by name, started first and stopped when the eval ends.",
-          "type": "object"
-        }
-      },
-      "type": "object"
-    },
     "Signal": {
       "additionalProperties": true,
       "properties": {
         "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Sink": {
+      "additionalProperties": true,
+      "description": "How a channel delivers inputs: a `type` plus that type's own fields.",
+      "properties": {
+        "type": {
+          "description": "The sink type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted).",
           "type": [
             "string",
             "null"
