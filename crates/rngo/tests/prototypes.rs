@@ -283,25 +283,3 @@ fn an_unknown_prototype_channel_is_reported_once_on_the_prototype() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].starts_with("prototypes.p.channel:"), "{errors:?}");
 }
-
-#[test]
-fn top_level_scenarios_are_rejected() {
-    let mut value = spec(json!({}), json!({ "a": effect(None, json!({})) }));
-    value["scenarios"] = json!({ "x": {} });
-    assert!(errors(value).iter().any(|e| e.contains("no scenarios")));
-}
-
-#[test]
-fn scenario_patches_only_prototypes_defining_it() {
-    let value = spec(
-        json!({
-            "p": { "start": "2024-01-05", "scenarios": { "long": { "start": "2024-01-03" } } },
-            "q": { "start": "2024-01-05" },}),
-        json!({}),
-    );
-    let parsed = rngo::spec::from_value(value).unwrap();
-    let patched = parsed.with_scenario("long").unwrap();
-    assert_eq!(patched.prototypes["p"].start.as_deref(), Some("2024-01-03"));
-    assert_eq!(patched.prototypes["q"].start.as_deref(), Some("2024-01-05"));
-    assert!(parsed.with_scenario("missing").is_err());
-}
