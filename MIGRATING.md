@@ -25,7 +25,31 @@ format:
   type: csv
 ```
 
-An unknown field on an effect, a trigger object, a prototype's scenario, a channel or a custom generator is rejected rather than ignored. Such a field never did anything, so remove it, or fix the typo it hides (`limt` for `limit`, `chanel` for `channel`).
+Scenarios are defined at the top level of the spec, as changes to the rest of it. If `rngo` reports an unknown field `scenarios` on a prototype, move each scenario to a top-level `scenarios` key in `spec.yml`, or to its own `.rngo/scenarios/<name>.yml`, under the prototype it changes. If several prototypes define the same scenario, they go in one. For example, this:
+
+```yaml
+prototypes:
+  backfill:
+    start: now - years(2)
+    scenarios:
+      small:
+        start: now - months(2)
+```
+
+becomes:
+
+```yaml
+prototypes:
+  backfill:
+    start: now - years(2)
+scenarios:
+  small:
+    prototypes:
+      backfill:
+        start: now - months(2)
+```
+
+An unknown field on an effect, a trigger object, a scenario, a channel or a custom generator is rejected rather than ignored. Such a field never did anything, so remove it, or fix the typo it hides (`limt` for `limit`, `chanel` for `channel`).
 
 ## Log
 

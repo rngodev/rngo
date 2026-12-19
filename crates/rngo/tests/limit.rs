@@ -252,9 +252,11 @@ fn a_prototype_or_scenario_window_and_limit_are_spread() {
             "year": {
                 "start": "2024-01-01",
                 "end": "2025-01-01",
-                "limit": 12,
-                "scenarios": { "later": { "start": "2026-01-01", "end": "2027-01-01" } }
+                "limit": 12
             }
+        },
+        "scenarios": {
+            "later": { "prototypes": { "year": { "start": "2026-01-01", "end": "2027-01-01" } } }
         },
         "effects": {
             "ping": { "prototype": "year", "generator": { "type": "constant", "value": 1 } }

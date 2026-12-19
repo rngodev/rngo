@@ -143,9 +143,11 @@ You can also define the above as a JSON (or YAML) spec:
     "prototypes": {
         "recent": {
             "start": "now - days(7)",
-            "end": "now",
-            "scenarios": { "backfill": { "start": "now - months(6)" } }
+            "end": "now"
         }
+    },
+    "scenarios": {
+        "backfill": { "prototypes": { "recent": { "start": "now - months(6)" } } }
     },
     "effects": {
         "user": {

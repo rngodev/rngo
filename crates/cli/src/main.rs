@@ -41,7 +41,7 @@ enum Commands {
         /// Cap the number of inputs an eval produces
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         limit: Option<u64>,
-        /// Apply the named scenario to every prototype that defines it
+        /// Apply the changes the named scenario makes to the spec
         #[arg(long)]
         scenario: Option<String>,
         /// Wait for each event's timestamp before sending it instead of sending right away

@@ -429,16 +429,15 @@ fn an_http_ready_check_reads_the_url_from_the_environment() {
 #[test]
 fn a_scenario_clears_or_replaces_a_channels_setup() {
     let trace = Trace::new();
-    let spec = spec_with(
-        json!({
-            "before": [trace.append("default")],
-            "scenarios": {
-                "ci": { "before": [] },
-                "forced": { "before": [trace.append("forced")] }
-            }
-        }),
-        json!({}),
-    );
+    let mut spec = spec_with(json!({ "before": [trace.append("default")] }), json!({}));
+    for (name, before) in [
+        ("ci", json!([])),
+        ("forced", json!([trace.append("forced")])),
+    ] {
+        let patch = json!({ "channels": { "used": { "before": before } } });
+        spec.scenarios
+            .insert(name.into(), patch.as_object().unwrap().clone());
+    }
     let log = Arc::new(Recording::default());
 
     for scenario in ["ci", "forced"] {

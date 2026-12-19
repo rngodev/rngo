@@ -1570,9 +1570,11 @@ fn write_prototype_fixture(base: &Path) {
             "prototypes": {
                 "late": {
                     "end": "2024-01-11",
-                    "start": "2024-01-06",
-                    "scenarios": { "later": { "start": "2024-01-09" } }
+                    "start": "2024-01-06"
                 }
+            },
+            "scenarios": {
+                "later": { "prototypes": { "late": { "start": "2024-01-09" } } }
             }
         }),
     );
@@ -1594,7 +1596,7 @@ fn first_input_timestamp(base: &Path) -> i64 {
 }
 
 #[test]
-fn scenario_patches_prototypes_and_records_the_rewritten_spec() {
+fn a_scenario_patches_the_spec_and_records_the_rewritten_spec() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     write_prototype_fixture(base);
@@ -1645,7 +1647,7 @@ fn unknown_scenario_is_an_error() {
     assert!(
         error
             .to_string()
-            .contains("no prototype or channel defines scenario")
+            .contains("the spec defines no scenario \"nope\"")
     );
 }
 
@@ -2228,15 +2230,11 @@ fn a_scenario_can_clear_a_channels_setup() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     let trace = base.join("trace");
-    fs::create_dir_all(base.join(".rngo/channels")).unwrap();
     write_setup_fixture(base, json!({ "before": [echo_to("before", &trace)] }));
-    write_yaml(
-        base.join(".rngo/channels/db.yml"),
-        &json!({
-            "sink": { "type": "exec" },
-            "before": [echo_to("before", &trace)],
-            "scenarios": { "ci": { "before": [] } }
-        }),
+    write_scenario(
+        base,
+        "ci",
+        json!({ "channels": { "db": { "before": [] } } }),
     );
 
     eval(
@@ -2249,6 +2247,139 @@ fn a_scenario_can_clear_a_channels_setup() {
     .unwrap();
 
     assert!(!trace.exists());
+}
+
+fn write_scenario(base: &Path, name: &str, scenario: serde_json::Value) {
+    let dir = base.join(".rngo/scenarios");
+    fs::create_dir_all(&dir).unwrap();
+    write_yaml(dir.join(format!("{name}.yml")), &scenario);
+}
+
+#[test]
+fn a_scenario_changes_signals() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+    fs::create_dir_all(base.join(".rngo/signals")).unwrap();
+    write_yaml(
+        base.join(".rngo/signals/answer.yml"),
+        &json!({ "type": "sql", "query": "SELECT 1" }),
+    );
+    write_scenario(
+        base,
+        "ci",
+        json!({ "signals": { "answer": { "query": "SELECT 2" } } }),
+    );
+
+    eval(
+        Some(base),
+        EvalOptions {
+            scenario: Some("ci".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(signal_outcome(base, "answer").0, json!(2));
+}
+
+#[test]
+fn a_scenario_with_an_unknown_field_fails_even_when_it_is_not_selected() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+    write_scenario(base, "ci", json!({ "effects": { "ping": { "limt": 1 } } }));
+
+    let error = eval(
+        Some(base),
+        EvalOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(error.contains("scenarios.ci.effects.ping.limt"), "{error}");
+}
+
+#[test]
+fn a_parse_or_build_error_under_a_scenario_names_it() {
+    for (patch, field) in [
+        (
+            json!({ "effects": { "ping": { "generator": { "type": "nope" } } } }),
+            "effects.ping.generator.type",
+        ),
+        (
+            json!({ "signals": { "bad": { "type": "nope" } } }),
+            "signals.bad.type",
+        ),
+        (
+            json!({ "channels": { "extra": { "sink": { "type": "nope" } } } }),
+            "channels.extra.sink.type",
+        ),
+        (
+            json!({ "effects": { "ping": { "end": "2023-01-01" } } }),
+            "effects.ping",
+        ),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path();
+        write_prototype_fixture(base);
+        write_scenario(base, "ci", patch);
+        let run = |scenario: Option<String>| {
+            eval(
+                Some(base),
+                EvalOptions {
+                    scenario,
+                    dry_run: true,
+                    ..Default::default()
+                },
+            )
+        };
+
+        assert!(run(None).unwrap());
+        let error = run(Some("ci".into())).unwrap_err().to_string();
+        assert!(error.contains("scenario `ci`"), "{error}");
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn stdout_keeps_the_format_a_scenario_sets_and_runs_no_setup() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let trace = base.join("trace");
+    write_setup_fixture(base, json!({}));
+    write_scenario(
+        base,
+        "ci",
+        json!({ "channels": { "db": {
+            "format": { "type": "csv" },
+            "before": [echo_to("before", &trace)]
+        } } }),
+    );
+
+    eval(
+        Some(base),
+        EvalOptions {
+            scenario: Some("ci".into()),
+            stdout: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(!trace.exists());
+    let rewritten: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(base.join(".rngo/evals/last/spec.rewritten.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        rewritten["channels"]["db"],
+        json!({ "sink": { "type": "stdout" }, "format": { "type": "csv" } })
+    );
+    assert!(rewritten.get("scenarios").is_none());
 }
 
 /// A spec whose `sign_in` effect runs `echo` through `exec`, printing a session for its user, and

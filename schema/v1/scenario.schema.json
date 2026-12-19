@@ -1,0 +1,449 @@
+{
+  "$defs": {
+    "ScenarioChannel": {
+      "additionalProperties": false,
+      "description": "Where inputs go: a `sink` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).",
+      "properties": {
+        "after": {
+          "description": "Commands run in order once the eval ends, however it ends.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "before": {
+          "description": "Commands run in order, each to completion, once the services are ready; one that exits\nnon-zero stops the eval.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "How each input is rendered before the sink gets it: a `type` plus that type's own fields."
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioReady"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A check that must pass after the `before` steps, before any input is sent."
+        },
+        "services": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScenarioService"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Long-running processes, by name, started before the `before` steps and stopped when the\neval ends.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "sink": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioSink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the channel delivers inputs."
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioEffect": {
+      "additionalProperties": false,
+      "properties": {
+        "channel": {
+          "description": "Key of the channel this effect's inputs are delivered to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "description": "When the effect ends, overriding its prototype's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioGenerator"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How each input's data is generated."
+        },
+        "limit": {
+          "description": "Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect\ninstead spreads exactly this many attempts across its window, each at a random time in its\nown equal slice; the window must be at least `limit` milliseconds long, and an attempt whose\ngenerator skips isn't retried.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "metadata": {
+          "description": "Extra data attached to every input."
+        },
+        "prototype": {
+          "description": "Key of the prototype whose window and defaults this effect uses.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "When the effect starts, overriding its prototype's.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioTriggerUnion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What fires the effect: a clock rate expression or another effect. Without one, an effect\nwith an `end` and a `limit` spreads its limit across its window, and otherwise fires about\nonce a day (`hz(1, day)`)."
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioGenerator": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioGeneratorType": {
+      "additionalProperties": false,
+      "properties": {
+        "generator": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioGenerator"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioPrototype": {
+      "additionalProperties": false,
+      "description": "Named defaults for the effects that name it, which can each override them; a missing part stays unset.",
+      "properties": {
+        "channel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "start": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioReady": {
+      "additionalProperties": false,
+      "description": "A readiness check: exactly one of `http` and `command`.",
+      "properties": {
+        "command": {
+          "description": "A shell command that must exit zero.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "http": {
+          "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioService": {
+      "additionalProperties": false,
+      "description": "A long-running process a channel starts before its first input.",
+      "properties": {
+        "command": {
+          "description": "The shell command that runs the service.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ready": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioReady"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The check that must pass before the service counts as started."
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioSignal": {
+      "additionalProperties": true,
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioSink": {
+      "additionalProperties": true,
+      "description": "How a channel delivers inputs: a `type` plus that type's own fields.",
+      "properties": {
+        "type": {
+          "description": "The sink type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioTrigger": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "rate": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "clock",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "effect",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      ]
+    },
+    "ScenarioTriggerUnion": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ScenarioTrigger"
+        }
+      ],
+      "description": "An effect's `trigger`: a clock rate expression, or a `{ type, ... }` trigger object."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Changes to the rest of the spec, applied by `rngo eval --scenario`. Objects merge key by key, `null` removes a key, and any other value, including a list, replaces the spec's. An object given a different `type` replaces the spec's whole object.",
+  "properties": {
+    "channels": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScenarioChannel"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Where inputs are delivered, by key.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "effects": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScenarioEffect"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "The kinds of input to generate, by key.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "end": {
+      "description": "End of the default prototype, in the same forms as `start`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "generators": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScenarioGeneratorType"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Named custom generator types that effects can reference.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "key": {
+      "description": "A name for the project, and the namespace of every effect's fully qualified key.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prototypes": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScenarioPrototype"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "seed": {
+      "description": "Seed for the run's random numbers; 1 when omitted.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "signals": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ScenarioSignal"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "description": "Checks run once after the simulation, by key.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "start": {
+      "description": "Start of the default prototype: RFC 3339, `YYYY-MM-DD` or a CEL expression.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "title": "Scenario",
+  "type": "object"
+}
