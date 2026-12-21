@@ -123,7 +123,7 @@ fn spec_with(generator: Value) -> spec::Spec {
             }
         },
         "channels": {
-            "mem": { "sink": { "type": "memory" }, "format": { "type": "upper" } }
+            "mem": { "transport": { "type": "memory" }, "format": { "type": "upper" } }
         }
     }))
     .unwrap()

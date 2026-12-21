@@ -53,7 +53,7 @@ impl Dialect {
         self
     }
 
-    /// Adds a parser for a channel's `sink.type`, alongside the dialect's existing ones.
+    /// Adds a parser for a channel's `transport.type`, alongside the dialect's existing ones.
     pub fn with_channel_parser(mut self, parser: impl ChannelParser + 'static) -> Self {
         Arc::get_mut(&mut self.channel_parsers)
             .expect("channel parsers are only shared during a parse")
@@ -419,22 +419,22 @@ impl Dialect {
         let matching: Vec<_> = self
             .channel_parsers
             .iter()
-            .filter(|p| channel.sink.kind.as_deref() == Some(p.key()))
+            .filter(|p| channel.transport.kind.as_deref() == Some(p.key()))
             .collect();
 
         match matching.as_slice() {
             [parser] => parser.parse(channel, formats),
             [] => Err(ParseError::new(ParseErrorKind::UnknownType {
-                kind: "sink",
-                found: channel.sink.kind.clone(),
+                kind: "transport",
+                found: channel.transport.kind.clone(),
             })
-            .at(["sink", "type"])
+            .at(["transport", "type"])
             .into()),
             _ => Err(ParseError::new(ParseErrorKind::AmbiguousType {
-                kind: "sink",
+                kind: "transport",
                 count: matching.len(),
             })
-            .at(["sink", "type"])
+            .at(["transport", "type"])
             .into()),
         }
     }
@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn format_errors_name_the_channel() {
-        let channel = serde_json::json!({ "sink": { "type": "stream", "command": "cat" } });
+        let channel = serde_json::json!({ "transport": { "type": "stream", "command": "cat" } });
         for format in [
             serde_json::json!({ "type": "template" }),
             serde_json::json!({ "type": "template", "template": 1 }),
@@ -529,25 +529,26 @@ mod tests {
     #[test]
     fn exec_command_is_rejected_with_a_pointer_to_format() {
         let errors = proxy_errors(serde_json::json!({
-            "logger": { "sink": { "type": "exec", "command": "echo hi" } }
+            "logger": { "transport": { "type": "exec", "command": "echo hi" } }
         }));
-        assert_eq!(paths(&errors), vec!["channels.logger.sink.command"]);
+        assert_eq!(paths(&errors), vec!["channels.logger.transport.command"]);
         assert!(errors[0].to_string().contains("format"));
     }
 
     #[test]
-    fn unknown_sink_type_names_the_type_field() {
-        let errors = proxy_errors(serde_json::json!({ "logger": { "sink": { "type": "nope" } } }));
+    fn unknown_transport_type_names_the_type_field() {
+        let errors =
+            proxy_errors(serde_json::json!({ "logger": { "transport": { "type": "nope" } } }));
         assert_eq!(
             errors.to_string(),
-            "failed to parse `channels.logger.sink.type`: `unknown sink type \"nope\"`"
+            "failed to parse `channels.logger.transport.type`: `unknown transport type \"nope\"`"
         );
     }
 
     #[test]
     fn unknown_format_type_names_the_type_field() {
         let errors = proxy_errors(serde_json::json!({
-            "logger": { "sink": { "type": "stdout" }, "format": { "type": "nope" } }
+            "logger": { "transport": { "type": "stdout" }, "format": { "type": "nope" } }
         }));
         assert_eq!(
             errors.to_string(),

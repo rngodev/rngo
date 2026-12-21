@@ -15,7 +15,7 @@ fn spec(generator: Value) -> rngo::spec::Spec {
         "seed": 1,
         "start": "2024-01-01",
         "end": "2024-01-02",
-        "channels": { "api": { "sink": { "type": "exec" } } },
+        "channels": { "api": { "transport": { "type": "exec" } } },
         "effects": {
             "sign_in": {
                 "channel": "api",
@@ -288,9 +288,9 @@ fn checked_with(
     parse_errors(json!({
         "prototypes": { "api": { "channel": "api" } },
         "channels": {
-            "api": { "sink": { "type": "exec" } },
-            "print": { "sink": { "type": "stdout" } },
-            "tail": { "sink": { "type": "stream", "command": "tail -f log" } }
+            "api": { "transport": { "type": "exec" } },
+            "print": { "transport": { "type": "stdout" } },
+            "tail": { "transport": { "type": "stream", "command": "tail -f log" } }
         },
         "generators": generators,
         "effects": {

@@ -1,4 +1,4 @@
-sink:
+transport:
   type: exec
 format:
   type: template

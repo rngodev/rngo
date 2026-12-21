@@ -334,7 +334,7 @@ pub struct GeneratorType {
     pub generator: Generator,
 }
 
-/// Where inputs go: a `sink` that delivers them, an optional `format` for them, and the commands
+/// Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands
 /// rngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -342,8 +342,8 @@ pub struct GeneratorType {
 #[non_exhaustive]
 pub struct Channel {
     /// How the channel delivers inputs.
-    pub sink: Sink,
-    /// How each input is rendered before the sink gets it: a `type` plus that type's own fields.
+    pub transport: Transport,
+    /// How each input is rendered before the transport gets it: a `type` plus that type's own fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Value>,
     /// Long-running processes, by name, started before the `before` steps and stopped when the
@@ -363,10 +363,10 @@ pub struct Channel {
 }
 
 impl Channel {
-    /// A channel with `sink` and nothing else.
-    pub fn new(sink: Sink) -> Self {
+    /// A channel with `transport` and nothing else.
+    pub fn new(transport: Transport) -> Self {
         Channel {
-            sink,
+            transport,
             format: None,
             services: IndexMap::new(),
             before: vec![],
@@ -389,8 +389,8 @@ impl Channel {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
-pub struct Sink {
-    /// The sink type. Built in: `stream` (one long-lived `command`, one line per input on its
+pub struct Transport {
+    /// The transport type. Built in: `stream` (one long-lived `command`, one line per input on its
     /// stdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and
     /// `batch` (appends inputs to a file in the run directory and runs `command` on each full
     /// file, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the
@@ -405,10 +405,10 @@ pub struct Sink {
     pub fields: IndexMap<String, Value>,
 }
 
-impl Sink {
-    /// A sink of type `kind` with no fields.
+impl Transport {
+    /// A transport of type `kind` with no fields.
     pub fn new(kind: impl Into<String>) -> Self {
-        Sink {
+        Transport {
             kind: Some(kind.into()),
             fields: IndexMap::new(),
         }
@@ -603,26 +603,26 @@ mod tests {
     }
 
     #[test]
-    fn a_channel_needs_a_sink() {
+    fn a_channel_needs_a_transport() {
         let message = channel_errors(json!({ "before": ["true"] }));
         assert!(message.contains("`channels.db`"), "{message}");
-        assert!(message.contains("missing field `sink`"), "{message}");
+        assert!(message.contains("missing field `transport`"), "{message}");
     }
 
     #[test]
-    fn a_channel_rejects_sink_fields_and_setup_at_its_top_level() {
+    fn a_channel_rejects_transport_fields_and_setup_at_its_top_level() {
         for (channel, field) in [
             (json!({ "type": "stdout" }), "type"),
             (
-                json!({ "sink": { "type": "stream" }, "command": "cat" }),
+                json!({ "transport": { "type": "stream" }, "command": "cat" }),
                 "command",
             ),
             (
-                json!({ "sink": { "type": "stdout" }, "setup": { "before": ["true"] } }),
+                json!({ "transport": { "type": "stdout" }, "setup": { "before": ["true"] } }),
                 "setup",
             ),
             (
-                json!({ "sink": { "type": "stdout" }, "scenarios": {} }),
+                json!({ "transport": { "type": "stdout" }, "scenarios": {} }),
                 "scenarios",
             ),
         ] {

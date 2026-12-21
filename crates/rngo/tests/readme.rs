@@ -32,7 +32,7 @@ fn readme_spec_is_valid() {
 fn readme_spec_runs_and_passes_audit() {
     let mut value = readme_spec();
     for channel in value["channels"].as_object_mut().unwrap().values_mut() {
-        let mut stdout = json!({ "sink": { "type": "stdout" } });
+        let mut stdout = json!({ "transport": { "type": "stdout" } });
         if let Some(format) = channel.get("format") {
             stdout["format"] = format.clone();
         }
