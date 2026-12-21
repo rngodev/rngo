@@ -19,7 +19,7 @@ fn spec(scenario: Value) -> Value {
         },
         "channels": {
             "db": {
-                "sink": { "type": "batch", "command": "load", "size": 5 },
+                "transport": { "type": "batch", "command": "load", "size": 5 },
                 "services": { "pg": { "command": "postgres", "ready": { "command": "true" } } },
                 "before": ["truncate"]
             }
@@ -49,7 +49,7 @@ fn a_scenario_can_change_every_section() {
         "start": "2024-01-20",
         "prototypes": { "p": { "limit": 3 } },
         "effects": { "ping": { "generator": { "maximum": 9 } } },
-        "channels": { "db": { "sink": { "size": 1 } } },
+        "channels": { "db": { "transport": { "size": 1 } } },
         "generators": { "name": { "generator": { "pattern": "x" } } },
         "signals": { "count": { "query": "SELECT 2" } }
     }));
@@ -65,8 +65,8 @@ fn a_scenario_can_change_every_section() {
         (&generator["minimum"], &generator["maximum"]),
         (&json!(1), &json!(9))
     );
-    assert_eq!(spec.channels["db"].sink.fields["size"], 1);
-    assert_eq!(spec.channels["db"].sink.fields["command"], "load");
+    assert_eq!(spec.channels["db"].transport.fields["size"], 1);
+    assert_eq!(spec.channels["db"].transport.fields["command"], "load");
     assert_eq!(spec.generators["name"].generator.fields["pattern"], "x");
     assert_eq!(spec.signals["count"].fields["query"], "SELECT 2");
     assert!(spec.scenarios.is_empty());
@@ -76,10 +76,10 @@ fn a_scenario_can_change_every_section() {
 fn a_new_type_leaves_no_fields_of_the_old_one() {
     let spec = applied(json!({
         "effects": { "ping": { "trigger": { "type": "clock", "rate": "hz(1, day)" } } },
-        "channels": { "db": { "sink": { "type": "exec" } } }
+        "channels": { "db": { "transport": { "type": "exec" } } }
     }));
 
-    assert!(spec.channels["db"].sink.fields.is_empty());
+    assert!(spec.channels["db"].transport.fields.is_empty());
     assert_eq!(spec.channels["db"].before, ["truncate"]);
     assert_eq!(
         serde_json::to_value(&spec.effects["ping"].trigger).unwrap(),
@@ -106,7 +106,7 @@ fn a_scenario_can_add_a_channel_and_a_prototype_an_effect_uses() {
     let spec = applied(json!({
         "prototypes": { "short": { "limit": 1 } },
         "effects": { "pong": { "prototype": "short", "channel": "out" } },
-        "channels": { "out": { "sink": { "type": "stdout" } } }
+        "channels": { "out": { "transport": { "type": "stdout" } } }
     }));
 
     assert!(spec.prototypes.contains_key("short"));
@@ -148,9 +148,9 @@ fn mistakes_in_a_scenario_are_reported_at_their_path() {
             "missing field `generator`",
         ),
         (
-            json!({ "channels": { "db": { "sink": null } } }),
+            json!({ "channels": { "db": { "transport": null } } }),
             "scenarios.ci.channels.db",
-            "missing field `sink`",
+            "missing field `transport`",
         ),
         (
             json!({ "prototypes": { "pp": { "limit": 1 } } }),

@@ -714,23 +714,23 @@ impl ChannelParser for BatchParser {
         channel: &spec::Channel,
         context: &ChannelParseContext,
     ) -> Result<Box<dyn ChannelBuilder>, ParseErrors> {
-        let command = match channel.sink.fields.get("command") {
+        let command = match channel.transport.fields.get("command") {
             Some(Value::String(command)) => command,
             Some(_) => {
                 return Err(ParseError::invalid("must be a string")
-                    .at(["sink", "command"])
+                    .at(["transport", "command"])
                     .into());
             }
             None => {
                 return Err(ParseError::invalid("is required for a batch channel")
-                    .at(["sink", "command"])
+                    .at(["transport", "command"])
                     .into());
             }
         };
 
         let mut builder = BatchBuilder::default().command(command);
 
-        if let Some(value) = channel.sink.fields.get("size") {
+        if let Some(value) = channel.transport.fields.get("size") {
             match value
                 .as_u64()
                 .filter(|size| *size >= 1)
@@ -739,13 +739,13 @@ impl ChannelParser for BatchParser {
                 Some(size) => builder = builder.size(size),
                 None => {
                     return Err(ParseError::invalid("must be a positive integer")
-                        .at(["sink", "size"])
+                        .at(["transport", "size"])
                         .into());
                 }
             }
         }
 
-        match channel.sink.fields.get("split") {
+        match channel.transport.fields.get("split") {
             None => {}
             Some(Value::String(split)) if split == "effect" => {
                 let spec = context.spec();
@@ -768,7 +768,7 @@ impl ChannelParser for BatchParser {
             }
             Some(_) => {
                 return Err(ParseError::invalid("must be \"effect\"")
-                    .at(["sink", "split"])
+                    .at(["transport", "split"])
                     .into());
             }
         }
@@ -1419,18 +1419,18 @@ mod tests {
         .unwrap();
         let context = ChannelParseContext::new(&[], &spec);
         let channel: spec::Channel = serde_json::from_value(
-            json!({ "sink": { "type": "batch", "command": "cat", "split": "effect" } }),
+            json!({ "transport": { "type": "batch", "command": "cat", "split": "effect" } }),
         )
         .unwrap();
         assert!(Batch::parser().parse(&channel, &context).is_ok());
 
         for split in [json!("table"), json!(true)] {
             let channel: spec::Channel = serde_json::from_value(
-                json!({ "sink": { "type": "batch", "command": "cat", "split": split } }),
+                json!({ "transport": { "type": "batch", "command": "cat", "split": split } }),
             )
             .unwrap();
             let errors = Batch::parser().parse(&channel, &context).err().unwrap();
-            assert_eq!(errors[0].path(), ["sink", "split"], "{split}");
+            assert_eq!(errors[0].path(), ["transport", "split"], "{split}");
         }
     }
 
@@ -1495,7 +1495,7 @@ mod tests {
         }))
         .unwrap();
         let channel: spec::Channel = serde_json::from_value(json!({
-            "sink": { "type": "batch", "command": command, "split": "effect", "size": 5 }
+            "transport": { "type": "batch", "command": command, "split": "effect", "size": 5 }
         }))
         .unwrap();
         let builder = Batch::parser()
@@ -1682,11 +1682,11 @@ done
         let context = ChannelParseContext::new(&[], &spec);
         for size in [json!(0), json!(-1), json!(1.5), json!("10")] {
             let channel: spec::Channel = serde_json::from_value(
-                json!({ "sink": { "type": "batch", "command": "cat", "size": size } }),
+                json!({ "transport": { "type": "batch", "command": "cat", "size": size } }),
             )
             .unwrap();
             let errors = Batch::parser().parse(&channel, &context).err().unwrap();
-            assert_eq!(errors[0].path(), ["sink", "size"], "{size}");
+            assert_eq!(errors[0].path(), ["transport", "size"], "{size}");
         }
     }
 

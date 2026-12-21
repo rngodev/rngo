@@ -87,8 +87,8 @@ fn read_lines(path: &Path) -> Vec<String> {
 
 /// A spec whose `ping` effect sends to channel `used`; `unused` gets no inputs.
 fn spec_with(used: Value, unused: Value) -> spec::Spec {
-    let mut used_channel = json!({ "sink": { "type": "stdout" } });
-    let mut unused_channel = json!({ "sink": { "type": "stdout" } });
+    let mut used_channel = json!({ "transport": { "type": "stdout" } });
+    let mut unused_channel = json!({ "transport": { "type": "stdout" } });
     used_channel
         .as_object_mut()
         .unwrap()
@@ -331,7 +331,7 @@ fn a_channel_sent_to_through_its_prototype_runs_its_setup() {
             "ping": { "prototype": "backfill", "generator": { "type": "constant", "value": 1 } }
         },
         "channels": {
-            "db": { "sink": { "type": "stdout" }, "before": [trace.append("before")] }
+            "db": { "transport": { "type": "stdout" }, "before": [trace.append("before")] }
         }
     }))
     .unwrap();
@@ -484,7 +484,7 @@ fn malformed_setup_is_a_parse_error_at_its_path() {
 fn unknown_setup_fields_are_rejected() {
     let error = spec::from_value(json!({
         "effects": {},
-        "channels": { "db": { "sink": { "type": "stdout" }, "befor": ["true"] } }
+        "channels": { "db": { "transport": { "type": "stdout" }, "befor": ["true"] } }
     }))
     .unwrap_err()
     .to_string();

@@ -12,12 +12,12 @@ The first versioned format. Specs written before versioning were already in it i
 
 - `phases`: replaced by `prototypes` (named defaults an effect opts into with `prototype`); a prototype takes `start`, `end`, `limit` and `channel`, not lists of effects or channels.
 - `schemas`: renamed to `generators`.
-- a channel's `target`: removed; put the target's fields (`type`, `command`, ...) under the channel's `sink`, next to its `format`.
+- a channel's `target`: removed; put the target's fields (`type`, `command`, ...) under the channel's `transport`, next to its `format`.
 
-A channel's delivery is under `sink`. If `rngo` reports an unknown field `type` or `command` on a channel, move the channel's `type` and that type's fields (`command`, `size`, `split`) under `sink`, and leave `format` where it is:
+A channel's delivery is under `transport`. If `rngo` reports an unknown field `type` or `command` on a channel, move the channel's `type` and that type's fields (`command`, `size`, `split`) under `transport`, and leave `format` where it is:
 
 ```yaml
-sink:
+transport:
   type: batch
   command: ./load.sh
   size: 500

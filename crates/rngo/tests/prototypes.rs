@@ -6,7 +6,7 @@ fn spec(prototypes: Value, effects: Value) -> Value {
         "seed": 1,
         "start": "2024-01-01",
         "end": "2024-01-11",
-        "channels": { "db": { "sink": { "type": "stdout" } }, "api": { "sink": { "type": "stdout" } } },
+        "channels": { "db": { "transport": { "type": "stdout" } }, "api": { "transport": { "type": "stdout" } } },
         "prototypes": prototypes,
         "effects": effects,})
 }

@@ -4,13 +4,13 @@ use crate::proxy::format::{FormatBuilder, FormatParseContext, FormatParser};
 use crate::spec;
 use serde_json::Value;
 
-/// Parses a channel whose `sink.type` is this parser's `key`.
+/// Parses a channel whose `transport.type` is this parser's `key`.
 pub trait ChannelParser: Send + Sync {
     fn key(&self) -> &str;
 
-    /// Parses `channel` into a channel builder, reading its sink's own fields from
-    /// `channel.sink.fields`; `context` parses the channel's `format` for channels that accept
-    /// one. Error paths are relative to the channel, so a sink field's start with `sink`.
+    /// Parses `channel` into a channel builder, reading its transport's own fields from
+    /// `channel.transport.fields`; `context` parses the channel's `format` for channels that accept
+    /// one. Error paths are relative to the channel, so a transport field's start with `transport`.
     fn parse(
         &self,
         channel: &spec::Channel,

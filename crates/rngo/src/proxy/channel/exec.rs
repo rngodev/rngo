@@ -115,12 +115,12 @@ impl ChannelParser for ExecParser {
         channel: &spec::Channel,
         context: &ChannelParseContext,
     ) -> Result<Box<dyn ChannelBuilder>, ParseErrors> {
-        if channel.sink.fields.contains_key("command") {
+        if channel.transport.fields.contains_key("command") {
             return Err(ParseError::invalid(
                 "exec no longer takes a command; set the channel's format to a template \
                           format, or have the effect produce the command as a string, instead",
             )
-            .at(["sink", "command"])
+            .at(["transport", "command"])
             .into());
         }
 

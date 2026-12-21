@@ -426,7 +426,7 @@ fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
     let mut spec = spec.clone();
     spec.scenarios.clear();
     for channel in spec.channels.values_mut() {
-        let mut stdout = spec::Channel::new(spec::Sink::new("stdout"));
+        let mut stdout = spec::Channel::new(spec::Transport::new("stdout"));
         stdout.format = channel.format.take();
         *channel = stdout;
     }

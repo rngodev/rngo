@@ -2,7 +2,7 @@
   "$defs": {
     "ScenarioChannel": {
       "additionalProperties": false,
-      "description": "Where inputs go: a `sink` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).",
+      "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).",
       "properties": {
         "after": {
           "description": "Commands run in order once the eval ends, however it ends.",
@@ -25,7 +25,7 @@
           ]
         },
         "format": {
-          "description": "How each input is rendered before the sink gets it: a `type` plus that type's own fields."
+          "description": "How each input is rendered before the transport gets it: a `type` plus that type's own fields."
         },
         "ready": {
           "anyOf": [
@@ -55,10 +55,10 @@
             "null"
           ]
         },
-        "sink": {
+        "transport": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ScenarioSink"
+              "$ref": "#/$defs/ScenarioTransport"
             },
             {
               "type": "null"
@@ -263,12 +263,12 @@
       },
       "type": "object"
     },
-    "ScenarioSink": {
+    "ScenarioTransport": {
       "additionalProperties": true,
       "description": "How a channel delivers inputs: a `type` plus that type's own fields.",
       "properties": {
         "type": {
-          "description": "The sink type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted).",
+          "description": "The transport type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted).",
           "type": [
             "string",
             "null"
