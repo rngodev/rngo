@@ -1,5 +1,5 @@
-//! A channel's setup: services and `before` steps run before the proxy sends any input, a
-//! readiness check, and `after` steps run when it finishes.
+//! A channel's setup: named steps run in order before the proxy sends any input, and teardown
+//! steps run when it finishes, before the setup's services are stopped.
 
 use crate::effect::generator::GeneratorMetadata;
 use crate::error::{BuildError, ParseError, ParseErrors};
@@ -23,14 +23,12 @@ const STEP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SERVICE_STOP_GRACE: Duration = Duration::from_secs(5);
 const SERVICE_KILL_WAIT: Duration = Duration::from_secs(2);
 
-/// What a channel's setup runs: services, then `before` steps, then a `ready` check, all before
-/// the proxy sends its first input; `after` steps once it finishes.
+/// What a channel's setup runs: named steps, in order, before the proxy sends its first input,
+/// and named teardown steps once it finishes.
 #[derive(Clone, Debug, Default)]
 pub struct Setup {
-    services: Vec<(String, Service)>,
-    before: Vec<String>,
-    ready: Option<Ready>,
-    after: Vec<String>,
+    setup: Vec<(String, Step)>,
+    teardown: Vec<(String, Step)>,
 }
 
 impl Setup {
@@ -38,45 +36,46 @@ impl Setup {
         Self::default()
     }
 
-    /// Adds a long-running process named `name`, started before the `before` steps.
-    pub fn service(mut self, name: impl Into<String>, service: Service) -> Self {
-        self.services.push((name.into(), service));
+    /// Adds a step named `name`, run after the steps added before it.
+    pub fn step(mut self, name: impl Into<String>, step: Step) -> Self {
+        self.setup.push((name.into(), step));
         self
     }
 
-    /// Adds a shell command run to completion, after the services are ready.
-    pub fn before(mut self, command: impl Into<String>) -> Self {
-        self.before.push(command.into());
-        self
-    }
-
-    /// Sets a check that must pass after the `before` steps.
-    pub fn ready(mut self, ready: Ready) -> Self {
-        self.ready = Some(ready);
-        self
-    }
-
-    /// Adds a shell command run when the proxy finishes.
-    pub fn after(mut self, command: impl Into<String>) -> Self {
-        self.after.push(command.into());
+    /// Adds a teardown step named `name`, run when the proxy finishes. A `service` step here
+    /// fails the build.
+    pub fn teardown_step(mut self, name: impl Into<String>, step: Step) -> Self {
+        self.teardown.push((name.into(), step));
         self
     }
 }
 
-/// A long-running process a setup starts and stops.
+/// One step of a setup or teardown.
 #[derive(Clone, Debug)]
-pub struct Service {
-    command: String,
-    ready: Ready,
+pub struct Step(StepKind);
+
+#[derive(Clone, Debug)]
+enum StepKind {
+    Command(String),
+    Service(String),
+    Wait(Ready),
 }
 
-impl Service {
-    /// A service that runs the shell command `command` and is started once `ready` passes.
-    pub fn new(command: impl Into<String>, ready: Ready) -> Self {
-        Service {
-            command: command.into(),
-            ready,
-        }
+impl Step {
+    /// Runs the shell command `command` to completion; it fails if the command exits non-zero.
+    pub fn command(command: impl Into<String>) -> Self {
+        Step(StepKind::Command(command.into()))
+    }
+
+    /// Starts the shell command `command` and keeps it running until the proxy finishes. The
+    /// next step starts right away.
+    pub fn service(command: impl Into<String>) -> Self {
+        Step(StepKind::Service(command.into()))
+    }
+
+    /// Retries `ready` until it passes or its timeout runs out.
+    pub fn wait(ready: Ready) -> Self {
+        Step(StepKind::Wait(ready))
     }
 }
 
@@ -123,7 +122,7 @@ impl Ready {
 pub struct SetupReport {
     /// Services that exited before the proxy stopped them.
     pub exited_services: Vec<ServiceExit>,
-    /// `after` steps that exited non-zero.
+    /// Teardown steps that failed.
     pub failed_steps: Vec<StepFailure>,
 }
 
@@ -132,49 +131,49 @@ pub struct SetupReport {
 #[non_exhaustive]
 pub struct ServiceExit {
     pub channel: String,
+    /// The name of the step that started it.
     pub service: String,
     /// Its exit code, or `None` if a signal ended it.
     pub exit_status: Option<i32>,
 }
 
-/// A setup step that exited non-zero.
+/// A teardown step that failed.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct StepFailure {
     pub channel: String,
-    /// Its position in its list, from 1.
-    pub step: usize,
-    pub command: String,
-    /// Its exit code, or `None` if a signal ended it.
-    pub exit_status: Option<i32>,
+    /// The step's name.
+    pub step: String,
+    /// What went wrong, such as the command's exit status.
+    pub message: String,
 }
 
-/// Parses a spec channel's `services`, `before`, `ready` and `after`; error paths are relative to
-/// the channel.
+/// Parses a spec channel's `setup` and `teardown`; error paths are relative to the channel.
 pub(crate) fn parse(channel: &spec::Channel) -> Result<Setup, ParseErrors> {
     let mut errors: Vec<ParseError> = vec![];
     let mut parsed = Setup::new();
 
-    for (name, service) in &channel.services {
-        match parse_ready(&service.ready) {
-            Ok(ready) => parsed = parsed.service(name, Service::new(&service.command, ready)),
+    for (name, step) in &channel.setup {
+        match parse_step(step) {
+            Ok(step) => parsed = parsed.step(name, step),
+            Err(e) => errors.extend(e.into_iter().map(|e| e.prefixed(&["setup", name.as_str()]))),
+        }
+    }
+    for (name, step) in &channel.teardown {
+        if matches!(step, spec::SetupStep::Service { .. }) {
+            errors.push(
+                ParseError::invalid("teardown takes `command` and `wait` steps, not `service`")
+                    .at(["teardown", name.as_str(), "type"]),
+            );
+            continue;
+        }
+        match parse_step(step) {
+            Ok(step) => parsed = parsed.teardown_step(name, step),
             Err(e) => errors.extend(
                 e.into_iter()
-                    .map(|e| e.prefixed(&["services", name.as_str(), "ready"])),
+                    .map(|e| e.prefixed(&["teardown", name.as_str()])),
             ),
         }
-    }
-    for command in &channel.before {
-        parsed = parsed.before(command);
-    }
-    if let Some(ready) = &channel.ready {
-        match parse_ready(ready) {
-            Ok(ready) => parsed = parsed.ready(ready),
-            Err(e) => errors.extend(e.into_iter().map(|e| e.prefixed(&["ready"]))),
-        }
-    }
-    for command in &channel.after {
-        parsed = parsed.after(command);
     }
 
     if errors.is_empty() {
@@ -184,7 +183,15 @@ pub(crate) fn parse(channel: &spec::Channel) -> Result<Setup, ParseErrors> {
     }
 }
 
-fn parse_ready(ready: &spec::Ready) -> Result<Ready, ParseErrors> {
+fn parse_step(step: &spec::SetupStep) -> Result<Step, ParseErrors> {
+    match step {
+        spec::SetupStep::Command { command } => Ok(Step::command(command)),
+        spec::SetupStep::Service { command } => Ok(Step::service(command)),
+        spec::SetupStep::Wait(ready) => parse_wait(ready).map(Step::wait),
+    }
+}
+
+fn parse_wait(ready: &spec::Ready) -> Result<Ready, ParseErrors> {
     let mut parsed = match (&ready.http, &ready.command) {
         (Some(url), None) => Ready::http(url),
         (None, Some(command)) => Ready::command(command),
@@ -213,15 +220,15 @@ pub(crate) type OnSetup = Box<dyn FnMut(&str) + Send>;
 
 #[derive(Clone, Copy)]
 enum Phase {
-    Before,
-    After,
+    Setup,
+    Teardown,
 }
 
 impl Phase {
     fn name(self) -> &'static str {
         match self {
-            Phase::Before => "before",
-            Phase::After => "after",
+            Phase::Setup => "setup",
+            Phase::Teardown => "teardown",
         }
     }
 }
@@ -232,7 +239,7 @@ pub(crate) struct SetupRunner {
     stop: StopHandle,
     on_setup: Option<OnSetup>,
     services: Vec<RunningService>,
-    after: Vec<(String, Vec<String>)>,
+    teardowns: Vec<(String, Vec<(String, Step)>)>,
     report: SetupReport,
     torn_down: bool,
 }
@@ -244,63 +251,100 @@ impl SetupRunner {
             stop,
             on_setup,
             services: vec![],
-            after: vec![],
+            teardowns: vec![],
             report: SetupReport::default(),
             torn_down: false,
         }
     }
 
-    /// Runs `channel`'s setup up to its readiness check. Once it has begun, its services and
-    /// `after` steps are kept for teardown, even when it fails.
+    /// Runs `channel`'s setup steps in order. Once it has begun, its services and teardown steps
+    /// are kept for teardown, even when it fails.
     pub(crate) fn run(&mut self, channel: &str, setup: Setup) -> Result<(), BuildError> {
-        self.after.push((channel.to_string(), setup.after));
         let failed = |message: String| BuildError::Setup {
             channel: channel.to_string(),
             message,
         };
-
-        for (name, service) in setup.services {
-            self.notify(&format!("{channel}: starting service `{name}`"));
-            let running = self.start_service(channel, &name, &service.command)?;
-            self.services.push(running);
-            let running = self.services.last().expect("just pushed");
-            self.wait_ready(&service.ready, Some(running))
-                .map_err(|message| failed(format!("service `{name}` {message}")))?;
+        if let Some((name, _)) = setup
+            .teardown
+            .iter()
+            .find(|(_, step)| matches!(step.0, StepKind::Service(_)))
+        {
+            return Err(failed(format!(
+                "teardown step `{name}` is a service; teardown takes `command` and `wait` steps"
+            )));
         }
+        self.teardowns.push((channel.to_string(), setup.teardown));
+        let watched = self.services.len();
 
-        for (index, command) in setup.before.iter().enumerate() {
-            let step = index + 1;
-            self.notify(&format!("{channel}: running `{command}`"));
-            let (status, tail) = self
-                .run_step(channel, Phase::Before, step, command, true)
-                .map_err(|e| failed(format!("before step {step} failed to start: {e}")))?;
+        for (name, step) in setup.setup {
+            let result = match &step.0 {
+                StepKind::Command(command) => {
+                    self.notify(&format!("{channel}: running `{name}`"));
+                    self.run_command(channel, Phase::Setup, &name, command, Some(watched))
+                }
+                StepKind::Service(command) => {
+                    self.notify(&format!("{channel}: starting service `{name}`"));
+                    let running = self.start_service(channel, &name, command)?;
+                    self.services.push(running);
+                    Ok(())
+                }
+                StepKind::Wait(ready) => {
+                    self.notify(&format!("{channel}: waiting on `{name}`"));
+                    self.run_wait(channel, Phase::Setup, &name, ready, Some(watched))
+                }
+            };
+            if !matches!(step.0, StepKind::Service(_))
+                && let Some(exited) = self.exited_service(watched)
+            {
+                return Err(failed(exited.describe(&format!(" during step `{name}`"))));
+            }
             if self.stop.is_stopped() {
                 return Err(failed("stopped".into()));
             }
-            if !status.success() {
-                return Err(failed(with_tail(
-                    format!("before step {step} (`{command}`) exited with {status}"),
-                    &tail,
-                )));
-            }
+            result.map_err(|message| failed(format!("step `{name}` {message}")))?;
         }
-
-        if let Some(ready) = &setup.ready {
-            self.notify(&format!("{channel}: waiting until ready"));
-            self.wait_ready(ready, None)
-                .map_err(|message| failed(format!("not ready: {message}")))?;
+        if let Some(exited) = self.exited_service(watched) {
+            return Err(failed(exited.describe(" before setup finished")));
         }
 
         Ok(())
     }
 
-    /// Stops the services, last started first, then runs every `after` step. Runs once; later
-    /// calls do nothing.
+    /// Runs every channel's teardown steps, latest setup first, then stops the services, last
+    /// started first. Runs once; later calls do nothing.
     pub(crate) fn teardown(&mut self) {
         if self.torn_down {
             return;
         }
         self.torn_down = true;
+
+        for (channel, steps) in std::mem::take(&mut self.teardowns).into_iter().rev() {
+            for (name, step) in steps {
+                self.notify(&format!("{channel}: running `{name}`"));
+                let result = match &step.0 {
+                    StepKind::Command(command) => {
+                        self.run_command(&channel, Phase::Teardown, &name, command, None)
+                    }
+                    StepKind::Wait(ready) => {
+                        self.run_wait(&channel, Phase::Teardown, &name, ready, None)
+                    }
+                    StepKind::Service(_) => Err("is a service, which teardown can't run".into()),
+                };
+                if let Err(message) = result {
+                    self.send_output(
+                        &channel,
+                        Level::Warning,
+                        format!("teardown step `{name}` {message}"),
+                        step_tag(Phase::Teardown, &name),
+                    );
+                    self.report.failed_steps.push(StepFailure {
+                        channel: channel.clone(),
+                        step: name,
+                        message,
+                    });
+                }
+            }
+        }
 
         for service in self.services.drain(..).rev().collect::<Vec<_>>() {
             if let Some(status) = service.state.exit() {
@@ -316,33 +360,6 @@ impl SetupRunner {
                 ));
             }
             service.stop(&self.stop);
-        }
-
-        for (channel, steps) in std::mem::take(&mut self.after) {
-            for (index, command) in steps.iter().enumerate() {
-                let step = index + 1;
-                self.notify(&format!("{channel}: running `{command}`"));
-                let exit_status = match self.run_step(&channel, Phase::After, step, command, false)
-                {
-                    Ok((status, _)) if status.success() => continue,
-                    Ok((status, _)) => status.code(),
-                    Err(error) => {
-                        self.send_output(
-                            &channel,
-                            Level::Warning,
-                            format!("after step {step} failed to start: {error}"),
-                            step_tag(Phase::After, step),
-                        );
-                        None
-                    }
-                };
-                self.report.failed_steps.push(StepFailure {
-                    channel: channel.clone(),
-                    step,
-                    command: command.clone(),
-                    exit_status,
-                });
-            }
         }
     }
 
@@ -363,15 +380,48 @@ impl SetupRunner {
         ));
     }
 
-    /// Runs one step to completion, logging its output and a `setup` metadata row. When
-    /// `stoppable`, a stop kills it.
+    /// The first service started at or after index `from` that has exited.
+    fn exited_service(&self, from: usize) -> Option<ExitedService> {
+        self.services.get(from..)?.iter().find_map(|service| {
+            service.state.exit().map(|status| ExitedService {
+                name: service.name.clone(),
+                status,
+                tail: service.tail.text(),
+            })
+        })
+    }
+
+    /// Runs a `command` step; the error says how it failed, with its stderr tail.
+    fn run_command(
+        &self,
+        channel: &str,
+        phase: Phase,
+        name: &str,
+        command: &str,
+        watched: Option<usize>,
+    ) -> Result<(), String> {
+        let (status, tail) = self
+            .run_step(channel, phase, name, command, watched)
+            .map_err(|e| format!("failed to start: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(with_tail(
+                format!("(`{command}`) exited with {status}"),
+                &tail,
+            ))
+        }
+    }
+
+    /// Runs one command to completion, logging its output and a `setup` metadata row. In setup,
+    /// a stop kills it, and so does a service from index `watched` on exiting.
     fn run_step(
         &self,
         channel: &str,
         phase: Phase,
-        step: usize,
+        name: &str,
         command: &str,
-        stoppable: bool,
+        watched: Option<usize>,
     ) -> std::io::Result<(ExitStatus, String)> {
         let started_at = Timestamp::now();
         let mut child = spawn(command)?;
@@ -379,25 +429,31 @@ impl SetupRunner {
         self.stop.track(pid);
         let tail = StderrTail::default();
         let mut readers =
-            spawn_readers(&mut child, &self.tx, channel, step_tag(phase, step), &tail);
-
+            spawn_readers(&mut child, &self.tx, channel, step_tag(phase, name), &tail);
         let status = loop {
             if let Some(status) = child.try_wait()? {
                 break status;
             }
-            if self.stop.wait_timeout(STEP_POLL_INTERVAL) && stoppable {
+            let stopped = if watched.is_some() {
+                self.stop.wait_timeout(STEP_POLL_INTERVAL)
+            } else {
+                thread::sleep(STEP_POLL_INTERVAL);
+                false
+            };
+            let service_exited = watched.is_some_and(|from| self.exited_service(from).is_some());
+            if stopped || service_exited {
                 kill_tree(pid, true);
                 break child.wait()?;
             }
         };
         self.stop.untrack(pid);
         join_readers(&mut readers);
-
         let _ = self.tx.send(LogRow::Metadata(
             Metadata::new("setup").segment(channel).data(json!({
                 "channel": channel,
                 "phase": phase.name(),
-                "step": step,
+                "step": name,
+                "type": "command",
                 "command": command,
                 "started_at": started_at.as_millisecond(),
                 "ended_at": Timestamp::now().as_millisecond(),
@@ -425,7 +481,7 @@ impl SetupRunner {
             &mut child,
             &self.tx,
             channel,
-            json!({ "phase": "service", "service": name }),
+            step_tag(Phase::Setup, name),
             &tail,
         );
         let state = Arc::new(ServiceState::default());
@@ -451,18 +507,16 @@ impl SetupRunner {
                             format!("service `{name}` exited with {described}"),
                         )
                         .metadata(vec![
-                            GeneratorMetadata::new("setup").data(json!({
-                                "phase": "service",
-                                "service": name,
-                            })),
+                            GeneratorMetadata::new("setup").data(step_tag(Phase::Setup, &name)),
                         ]),
                     ));
                 }
                 let _ = tx.send(LogRow::Metadata(
                     Metadata::new("setup").segment(&channel).data(json!({
                         "channel": channel,
-                        "phase": "service",
-                        "service": name,
+                        "phase": Phase::Setup.name(),
+                        "step": name,
+                        "type": "service",
                         "command": command,
                         "started_at": started_at.as_millisecond(),
                         "ended_at": Timestamp::now().as_millisecond(),
@@ -484,9 +538,34 @@ impl SetupRunner {
         })
     }
 
-    /// Retries `ready` until it passes, its timeout runs out, the proxy is stopped, or `service`
-    /// exits; the error says which, with the last failure.
-    fn wait_ready(&self, ready: &Ready, service: Option<&RunningService>) -> Result<(), String> {
+    /// Runs a `wait` step, logging a `setup` metadata row; the error says why it didn't pass.
+    fn run_wait(
+        &self,
+        channel: &str,
+        phase: Phase,
+        name: &str,
+        ready: &Ready,
+        watched: Option<usize>,
+    ) -> Result<(), String> {
+        let started_at = Timestamp::now();
+        let result = self.wait(ready, watched);
+        let _ = self.tx.send(LogRow::Metadata(
+            Metadata::new("setup").segment(channel).data(json!({
+                "channel": channel,
+                "phase": phase.name(),
+                "step": name,
+                "type": "wait",
+                "started_at": started_at.as_millisecond(),
+                "ended_at": Timestamp::now().as_millisecond(),
+                "passed": result.is_ok(),
+            })),
+        ));
+        result
+    }
+
+    /// Retries `ready` until it passes or its timeout runs out. In setup (`watched` set), it also
+    /// gives up when the proxy is stopped or a service from index `watched` on exits.
+    fn wait(&self, ready: &Ready, watched: Option<usize>) -> Result<(), String> {
         let deadline = Instant::now() + ready.timeout;
         loop {
             let failure = match check(&ready.check) {
@@ -494,24 +573,42 @@ impl SetupRunner {
                 Err(Failure::Fatal(message)) => return Err(message),
                 Err(Failure::NotYet(message)) => message,
             };
-            if let Some(service) = service
-                && let Some(status) = service.state.exit()
+            if let Some(from) = watched
+                && self.exited_service(from).is_some()
             {
-                return Err(with_tail(
-                    format!("exited with {status} before it was ready"),
-                    &service.tail.text(),
-                ));
+                return Err("stopped waiting".into());
             }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "wasn't ready within {}s: {failure}",
+                    "didn't pass within {}s: {failure}",
                     ready.timeout.as_secs_f64()
                 ));
             }
-            if self.stop.wait_timeout(READY_POLL_INTERVAL) {
-                return Err("stopped while waiting until ready".into());
+            if watched.is_some() {
+                if self.stop.wait_timeout(READY_POLL_INTERVAL) {
+                    return Err("stopped while waiting".into());
+                }
+            } else {
+                thread::sleep(READY_POLL_INTERVAL);
             }
         }
+    }
+}
+
+/// A service that exited during setup.
+struct ExitedService {
+    name: String,
+    status: ExitStatus,
+    tail: String,
+}
+
+impl ExitedService {
+    /// Describes the exit, with `when` saying when it happened.
+    fn describe(&self, when: &str) -> String {
+        with_tail(
+            format!("service `{}` exited with {}{when}", self.name, self.status),
+            &self.tail,
+        )
     }
 }
 
@@ -689,7 +786,7 @@ fn spawn(command: &str) -> std::io::Result<Child> {
         .spawn()
 }
 
-fn step_tag(phase: Phase, step: usize) -> Value {
+fn step_tag(phase: Phase, step: &str) -> Value {
     json!({ "phase": phase.name(), "step": step })
 }
 

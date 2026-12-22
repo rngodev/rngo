@@ -1,19 +1,5 @@
 {
-  "$defs": {
-    "Generator": {
-      "additionalProperties": true,
-      "properties": {
-        "type": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "additionalProperties": false,
   "properties": {
     "generator": {
@@ -24,5 +10,19 @@
     "generator"
   ],
   "title": "GeneratorType",
-  "type": "object"
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "Generator": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  }
 }

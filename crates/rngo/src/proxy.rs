@@ -137,7 +137,7 @@ impl Proxy {
     }
 
     /// Records the `simulation_end` timing (if anything was sent), finishes every channel, then
-    /// tears down the channels' setups (stopping services and running `after` steps), returning
+    /// tears down the channels' setups (running teardown steps, then stopping services), returning
     /// the first channel error once all that is done and the outputs are logged. What went wrong
     /// in setup meanwhile is in [`Proxy::setup_report`].
     pub fn finish(&mut self) -> Result<(), ProxyError> {
@@ -162,7 +162,7 @@ impl Proxy {
         failure.map_or(Ok(()), |error| Err(error.into()))
     }
 
-    /// Services that exited on their own and `after` steps that failed; complete once
+    /// Services that exited on their own and teardown steps that failed; complete once
     /// [`Proxy::finish`] has returned.
     pub fn setup_report(&self) -> &SetupReport {
         self.setup.report()

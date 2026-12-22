@@ -2052,7 +2052,7 @@ fn nested_effect_subdirectories_are_an_error_naming_the_file() {
 }
 
 /// A spec whose `ping` effect sends one input to channel `db`, an `exec` channel with the setup
-/// fields in `setup` (`services`, `before`, `ready`, `after`).
+/// fields in `setup` (`setup`, `teardown`).
 fn write_setup_fixture(base: &Path, setup: serde_json::Value) {
     fs::create_dir_all(base.join(".rngo/channels")).unwrap();
     write_yaml(
@@ -2099,8 +2099,11 @@ fn setup_runs_around_the_eval_and_its_output_is_logged() {
     write_setup_fixture(
         base,
         json!({
-            "before": [format!("echo truncating; {}", echo_to("before", &trace))],
-            "after": [echo_to("after", &trace)]
+            "setup": { "truncate": {
+                "type": "command",
+                "command": format!("echo truncating; {}", echo_to("before", &trace))
+            } },
+            "teardown": { "cleanup": { "type": "command", "command": echo_to("after", &trace) } }
         }),
     );
 
@@ -2109,9 +2112,15 @@ fn setup_runs_around_the_eval_and_its_output_is_logged() {
     assert_eq!(fs::read_to_string(&trace).unwrap(), "before\nafter\n");
     let phases: Vec<_> = setup_rows(base)
         .iter()
-        .map(|row| row["phase"].as_str().unwrap().to_string())
+        .map(|row| (row["phase"].clone(), row["step"].clone()))
         .collect();
-    assert_eq!(phases, ["before", "after"]);
+    assert_eq!(
+        phases,
+        [
+            (json!("setup"), json!("truncate")),
+            (json!("teardown"), json!("cleanup"))
+        ]
+    );
 
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let (channel, input_id): (String, Option<i64>) = connection
@@ -2132,7 +2141,10 @@ fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
     let base = tmp.path();
     write_setup_fixture(
         base,
-        json!({ "before": ["echo 'no database' >&2; exit 1"] }),
+        json!({ "setup": { "truncate": {
+            "type": "command",
+            "command": "echo 'no database' >&2; exit 1"
+        } } }),
     );
 
     let error = eval(Some(base), EvalOptions::default())
@@ -2153,20 +2165,21 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
     write_setup_fixture(
         base,
         json!({
-            "services": {
+            "setup": {
                 "server": {
-                    "command": format!("touch {}; exit 3", ready.display()),
-                    "ready": { "command": format!("test -f {}", ready.display()) }
-                }
+                    "type": "service",
+                    "command": format!("touch {}; sleep 0.3; exit 3", ready.display())
+                },
+                "server-up": { "type": "wait", "command": format!("test -f {}", ready.display()) }
             },
-            "ready": { "command": "sleep 0.3" }
+            "teardown": { "linger": { "type": "command", "command": "sleep 0.6" } }
         }),
     );
 
     assert!(!eval(Some(base), EvalOptions::default()).unwrap());
     let service = setup_rows(base)
         .into_iter()
-        .find(|row| row["phase"] == "service")
+        .find(|row| row["type"] == "service")
         .unwrap();
     assert_eq!(service["stopped"], false);
     assert_eq!(service["exit_status"], 3);
@@ -2174,10 +2187,13 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
 
 #[cfg(unix)]
 #[test]
-fn a_failed_after_step_does_not_fail_the_eval() {
+fn a_failed_teardown_step_does_not_fail_the_eval() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
-    write_setup_fixture(base, json!({ "after": ["exit 1"] }));
+    write_setup_fixture(
+        base,
+        json!({ "teardown": { "cleanup": { "type": "command", "command": "exit 1" } } }),
+    );
 
     assert!(eval(Some(base), EvalOptions::default()).unwrap());
 }
@@ -2189,7 +2205,10 @@ fn stdout_runs_no_setup() {
     let trace = base.join("trace");
     write_setup_fixture(
         base,
-        json!({ "before": [echo_to("before", &trace)], "after": [echo_to("after", &trace)] }),
+        json!({
+            "setup": { "truncate": { "type": "command", "command": echo_to("before", &trace) } },
+            "teardown": { "cleanup": { "type": "command", "command": echo_to("after", &trace) } }
+        }),
     );
 
     eval(
@@ -2211,7 +2230,10 @@ fn dry_run_reports_malformed_setup_without_running_any() {
     let trace = base.join("trace");
     write_setup_fixture(
         base,
-        json!({ "before": [echo_to("before", &trace)], "ready": { "timeout": "30s" } }),
+        json!({ "setup": {
+            "truncate": { "type": "command", "command": echo_to("before", &trace) },
+            "health": { "type": "wait", "timeout": "30s" }
+        } }),
     );
 
     let error = eval(
@@ -2224,7 +2246,7 @@ fn dry_run_reports_malformed_setup_without_running_any() {
     .unwrap_err()
     .to_string();
 
-    assert!(error.contains("channels.db.ready"), "{error}");
+    assert!(error.contains("channels.db.setup.health"), "{error}");
     assert!(!trace.exists());
 }
 
@@ -2233,11 +2255,14 @@ fn a_scenario_can_clear_a_channels_setup() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     let trace = base.join("trace");
-    write_setup_fixture(base, json!({ "before": [echo_to("before", &trace)] }));
+    write_setup_fixture(
+        base,
+        json!({ "setup": { "truncate": { "type": "command", "command": echo_to("before", &trace) } } }),
+    );
     write_scenario(
         base,
         "ci",
-        json!({ "channels": { "db": { "before": [] } } }),
+        json!({ "channels": { "db": { "setup": { "truncate": null } } } }),
     );
 
     eval(
@@ -2359,7 +2384,7 @@ fn stdout_keeps_the_format_a_scenario_sets_and_runs_no_setup() {
         "ci",
         json!({ "channels": { "db": {
             "format": { "type": "csv" },
-            "before": [echo_to("before", &trace)]
+            "setup": { "truncate": { "type": "command", "command": echo_to("before", &trace) } }
         } } }),
     );
 

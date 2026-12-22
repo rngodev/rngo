@@ -34,7 +34,7 @@ One row per output a channel reported, such as a line a `stream` command printed
 | `timestamp` | integer | When it was reported (wall clock). |
 | `level` | text | `info`, `warning` or `error`. |
 | `data` | text | The output's text. |
-| `metadata` | JSON | An array of generator metadata, as on `inputs`. A line a channel's setup command printed (`info` from stdout, `warning` from stderr, so a signal counting a channel's errors doesn't count them) has one of type `setup`, whose `data` names the command: `{ "phase": "before" \| "after", "step": <n> }` for a step (numbered from 1 in its list) or `{ "phase": "service", "service": <name> }` for a service. |
+| `metadata` | JSON | An array of generator metadata, as on `inputs`. A line a channel's setup command printed (`info` from stdout, `warning` from stderr, so a signal counting a channel's errors doesn't count them) has one of type `setup`, whose `data` names the step: `{ "phase": "setup" \| "teardown", "step": <name> }`. |
 
 ## `input_references`
 
@@ -92,18 +92,21 @@ These types are part of the contract:
     query: SELECT count(*) FROM metadata WHERE type = 'batch' AND (data ->> 'exit_status') IS NOT 0
     expect: result == 0
   ```
-- `setup`: one per command a channel's setup ran. `segment` is the channel key. `data` is `{ "channel", "phase", "command", "started_at", "ended_at", "exit_status" }`, plus `step` (its number in its list, from 1) for a `before` or `after` step, or `service` (its name) and `stopped` for a service:
-  - `phase`: `before`, `after` or `service`.
-  - `started_at` / `ended_at`: wall-clock milliseconds when it started and exited.
+- `setup`: one per step a channel's setup or teardown ran. `segment` is the channel key. `data` is `{ "channel", "phase", "step", "type", "started_at", "ended_at" }`, plus `command` and `exit_status` for a `command` or `service` step, `stopped` for a `service`, and `passed` for a `wait`:
+  - `phase`: `setup` or `teardown`.
+  - `step`: the step's name.
+  - `type`: `command`, `service` or `wait`.
+  - `started_at` / `ended_at`: wall-clock milliseconds when it started and ended (for a service, when it exited).
   - `exit_status`: its exit code, or null if a signal ended it (as when rngo stops a service).
   - `stopped`: true when rngo stopped the service as the eval ended; false when it exited on its own first.
+  - `passed`: whether the `wait` check passed.
 
   A step that never started has no row, and a second Ctrl-C can leave a service without one. To check that no service died mid-eval:
 
   ```yaml
   services-stayed-up:
     type: sql
-    query: SELECT count(*) FROM metadata WHERE type = 'setup' AND data ->> 'phase' = 'service' AND data ->> 'stopped' = 'false'
+    query: SELECT count(*) FROM metadata WHERE type = 'setup' AND data ->> 'type' = 'service' AND data ->> 'stopped' = 'false'
     expect: result == 0
   ```
 - `signal`: one per signal, written by the audit. `data` is `{ "key": <signal key>, "status": "success", "value": <query result>, "eval": { "expectation": <expect>, "passed": <bool> } | null }`, or `{ "key": <signal key>, "status": "error", "error": <message> }`.

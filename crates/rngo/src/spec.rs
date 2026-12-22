@@ -308,7 +308,7 @@ pub struct Effect {
 pub struct Format {
     /// The format type. Built in: `sql` (an `INSERT` into the effect's `metadata.table`, else a
     /// table named after the effect), `csv` (the `data` object as one CSV row, no header, one
-    /// field per key in key order) and `template` (a Handlebars `template` over the input).
+    /// field per key in the order written) and `template` (a Handlebars `template` over the input).
     #[serde(rename = "type")]
     pub kind: Option<String>,
     #[serde(flatten)]
@@ -335,7 +335,7 @@ pub struct GeneratorType {
 }
 
 /// Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands
-/// rngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).
+/// rngo runs around an eval that sends inputs here (`setup`, `teardown`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -346,20 +346,14 @@ pub struct Channel {
     /// How each input is rendered before the transport gets it: a `type` plus that type's own fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Value>,
-    /// Long-running processes, by name, started before the `before` steps and stopped when the
-    /// eval ends.
+    /// Steps run in order before the eval sends its first input here: `command`, `service` or
+    /// `wait`. A failed step stops the eval.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub services: IndexMap<String, Service>,
-    /// Commands run in order, each to completion, once the services are ready; one that exits
-    /// non-zero stops the eval.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub before: Vec<String>,
-    /// A check that must pass after the `before` steps, before any input is sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ready: Option<Ready>,
-    /// Commands run in order once the eval ends, however it ends.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub after: Vec<String>,
+    pub setup: IndexMap<String, SetupStep>,
+    /// Steps run in order once the eval ends, however it ends, before rngo stops the setup's
+    /// services: `command` or `wait`. A failed step is a warning.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub teardown: IndexMap<String, SetupStep>,
 }
 
 impl Channel {
@@ -368,19 +362,14 @@ impl Channel {
         Channel {
             transport,
             format: None,
-            services: IndexMap::new(),
-            before: vec![],
-            ready: None,
-            after: vec![],
+            setup: IndexMap::new(),
+            teardown: IndexMap::new(),
         }
     }
 
-    /// Whether the channel has any of `services`, `before`, `ready` or `after`.
+    /// Whether the channel has any `setup` or `teardown` steps.
     pub fn has_setup(&self) -> bool {
-        !self.services.is_empty()
-            || !self.before.is_empty()
-            || self.ready.is_some()
-            || !self.after.is_empty()
+        !self.setup.is_empty() || !self.teardown.is_empty()
     }
 }
 
@@ -421,16 +410,46 @@ impl Transport {
     }
 }
 
-/// A long-running process a channel starts before its first input.
+/// One step of a channel's `setup` or `teardown`: a `type` plus that type's fields.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
-pub struct Service {
-    /// The shell command that runs the service.
-    pub command: String,
-    /// The check that must pass before the service counts as started.
-    pub ready: Ready,
+pub enum SetupStep {
+    /// Runs `command` to completion; it fails if the command exits non-zero.
+    Command {
+        /// The shell command to run.
+        command: String,
+    },
+    /// Starts a long-running `command` that stays up until the eval ends. The next step starts
+    /// right away; add a `wait` step to wait until it's ready.
+    Service {
+        /// The shell command that runs the service.
+        command: String,
+    },
+    /// Retries a check until it passes or its `timeout` runs out.
+    Wait(Ready),
+}
+
+impl SetupStep {
+    /// A `command` step.
+    pub fn command(command: impl Into<String>) -> Self {
+        SetupStep::Command {
+            command: command.into(),
+        }
+    }
+
+    /// A `service` step.
+    pub fn service(command: impl Into<String>) -> Self {
+        SetupStep::Service {
+            command: command.into(),
+        }
+    }
+
+    /// A `wait` step.
+    pub fn wait(ready: Ready) -> Self {
+        SetupStep::Wait(ready)
+    }
 }
 
 /// A readiness check: exactly one of `http` and `command`.
@@ -604,13 +623,13 @@ mod tests {
 
     #[test]
     fn a_channel_needs_a_transport() {
-        let message = channel_errors(json!({ "before": ["true"] }));
+        let message = channel_errors(json!({ "format": { "type": "json" } }));
         assert!(message.contains("`channels.db`"), "{message}");
         assert!(message.contains("missing field `transport`"), "{message}");
     }
 
     #[test]
-    fn a_channel_rejects_transport_fields_and_setup_at_its_top_level() {
+    fn a_channel_rejects_transport_fields_and_old_setup_fields_at_its_top_level() {
         for (channel, field) in [
             (json!({ "type": "stdout" }), "type"),
             (
@@ -618,8 +637,20 @@ mod tests {
                 "command",
             ),
             (
-                json!({ "transport": { "type": "stdout" }, "setup": { "before": ["true"] } }),
-                "setup",
+                json!({ "transport": { "type": "stdout" }, "before": ["true"] }),
+                "before",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "after": ["true"] }),
+                "after",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "ready": { "command": "true" } }),
+                "ready",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "services": {} }),
+                "services",
             ),
             (
                 json!({ "transport": { "type": "stdout" }, "scenarios": {} }),
@@ -632,6 +663,61 @@ mod tests {
                 "{message}"
             );
             assert!(message.contains("unknown field"), "{message}");
+        }
+    }
+
+    #[test]
+    fn setup_steps_keep_their_order_and_types() {
+        let spec = parse(json!({
+            "effects": {},
+            "channels": { "db": {
+                "transport": { "type": "stdout" },
+                "setup": {
+                    "pg": { "type": "service", "command": "postgres" },
+                    "pg-up": { "type": "wait", "command": "pg_isready", "timeout": "1m" },
+                    "truncate": { "type": "command", "command": "truncate" }
+                },
+                "teardown": { "dump": { "type": "command", "command": "dump" } }
+            } }
+        }))
+        .unwrap();
+        let channel = &spec.channels["db"];
+        assert_eq!(
+            channel.setup.keys().collect::<Vec<_>>(),
+            ["pg", "pg-up", "truncate"]
+        );
+        assert!(
+            matches!(&channel.setup["pg"], SetupStep::Service { command } if command == "postgres")
+        );
+        assert!(
+            matches!(&channel.setup["pg-up"], SetupStep::Wait(ready) if ready.command.as_deref() == Some("pg_isready") && ready.timeout.as_deref() == Some("1m"))
+        );
+        assert!(matches!(
+            &channel.teardown["dump"],
+            SetupStep::Command { .. }
+        ));
+    }
+
+    #[test]
+    fn a_setup_step_rejects_unknown_types_and_fields() {
+        for (step, expected) in [
+            (json!({ "type": "nope" }), "unknown variant `nope`"),
+            (
+                json!({ "type": "command", "command": "true", "ready": {} }),
+                "unknown field `ready`",
+            ),
+            (
+                json!({ "type": "wait", "http": "http://x", "size": 1 }),
+                "unknown field `size`",
+            ),
+            (json!({ "command": "true" }), "missing field `type`"),
+        ] {
+            let message = channel_errors(json!({
+                "transport": { "type": "stdout" },
+                "setup": { "step": step }
+            }));
+            assert!(message.contains("`channels.db.setup.step"), "{message}");
+            assert!(message.contains(expected), "{message}");
         }
     }
 }

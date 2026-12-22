@@ -1,113 +1,43 @@
 {
-  "$defs": {
-    "Generator": {
-      "additionalProperties": true,
-      "properties": {
-        "type": {
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "Trigger": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "rate": {
-              "type": "string"
-            },
-            "type": {
-              "const": "clock",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "rate"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "key": {
-              "type": "string"
-            },
-            "type": {
-              "const": "effect",
-              "type": "string"
-            }
-          },
-          "required": [
-            "type",
-            "key"
-          ],
-          "type": "object"
-        }
-      ]
-    },
-    "TriggerUnion": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "$ref": "#/$defs/Trigger"
-        }
-      ],
-      "description": "An effect's `trigger`: a clock rate expression, or a `{ type, ... }` trigger object."
-    }
-  },
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
   "additionalProperties": false,
   "properties": {
-    "channel": {
-      "description": "Key of the channel this effect's inputs are delivered to.",
+    "prototype": {
       "type": [
         "string",
         "null"
-      ]
+      ],
+      "description": "Key of the prototype whose window and defaults this effect uses."
+    },
+    "channel": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Key of the channel this effect's inputs are delivered to."
+    },
+    "start": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "When the effect starts, overriding its prototype's."
     },
     "end": {
-      "description": "When the effect ends, overriding its prototype's.",
       "type": [
         "string",
         "null"
-      ]
-    },
-    "generator": {
-      "$ref": "#/$defs/Generator",
-      "description": "How each input's data is generated."
+      ],
+      "description": "When the effect ends, overriding its prototype's."
     },
     "limit": {
-      "description": "Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect\ninstead spreads exactly this many attempts across its window, each at a random time in its\nown equal slice; the window must be at least `limit` milliseconds long, and an attempt whose\ngenerator skips isn't retried.",
-      "format": "uint64",
-      "minimum": 1,
       "type": [
         "integer",
         "null"
-      ]
-    },
-    "metadata": {
-      "description": "Extra data attached to every input."
-    },
-    "prototype": {
-      "description": "Key of the prototype whose window and defaults this effect uses.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "start": {
-      "description": "When the effect starts, overriding its prototype's.",
-      "type": [
-        "string",
-        "null"
-      ]
+      ],
+      "format": "uint64",
+      "minimum": 1,
+      "description": "Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect\ninstead spreads exactly this many attempts across its window, each at a random time in its\nown equal slice; the window must be at least `limit` milliseconds long, and an attempt whose\ngenerator skips isn't retried."
     },
     "trigger": {
       "anyOf": [
@@ -119,11 +49,81 @@
         }
       ],
       "description": "What fires the effect: a clock rate expression or another effect. Without one, an effect\nwith an `end` and a `limit` spreads its limit across its window, and otherwise fires about\nonce a day (`hz(1, day)`)."
+    },
+    "metadata": {
+      "description": "Extra data attached to every input."
+    },
+    "generator": {
+      "$ref": "#/$defs/Generator",
+      "description": "How each input's data is generated."
     }
   },
   "required": [
     "generator"
   ],
   "title": "Effect",
-  "type": "object"
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "TriggerUnion": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/Trigger"
+        }
+      ],
+      "description": "An effect's `trigger`: a clock rate expression, or a `{ type, ... }` trigger object."
+    },
+    "Trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "clock"
+            },
+            "rate": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "rate"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "effect"
+            },
+            "key": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "key"
+          ]
+        }
+      ]
+    },
+    "Generator": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  }
 }

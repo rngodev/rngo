@@ -3,6 +3,8 @@ transport:
 format:
   type: template
   template: curl -fsS -X {{data.method}} $API_BASE_URL{{data.path}}
-ready:
-  http: ${API_BASE_URL}/authors
-  timeout: 60s
+setup:
+  api-available:
+    type: wait
+    http: ${API_BASE_URL}/authors
+    timeout: 60s

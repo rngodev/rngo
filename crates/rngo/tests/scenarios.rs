@@ -20,8 +20,10 @@ fn spec(scenario: Value) -> Value {
         "channels": {
             "db": {
                 "transport": { "type": "batch", "command": "load", "size": 5 },
-                "services": { "pg": { "command": "postgres", "ready": { "command": "true" } } },
-                "before": ["truncate"]
+                "setup": {
+                    "pg": { "type": "service", "command": "postgres" },
+                    "truncate": { "type": "command", "command": "truncate" }
+                }
             }
         },
         "generators": { "name": { "generator": { "type": "string" } } },
@@ -80,7 +82,10 @@ fn a_new_type_leaves_no_fields_of_the_old_one() {
     }));
 
     assert!(spec.channels["db"].transport.fields.is_empty());
-    assert_eq!(spec.channels["db"].before, ["truncate"]);
+    assert_eq!(
+        spec.channels["db"].setup.keys().collect::<Vec<_>>(),
+        ["pg", "truncate"]
+    );
     assert_eq!(
         serde_json::to_value(&spec.effects["ping"].trigger).unwrap(),
         json!({ "type": "clock", "rate": "hz(1, day)" })
@@ -88,10 +93,15 @@ fn a_new_type_leaves_no_fields_of_the_old_one() {
 }
 
 #[test]
-fn null_and_an_empty_list_clear_setup() {
-    let spec = applied(json!({ "channels": { "db": { "services": null, "before": [] } } }));
-
+fn null_clears_setup_or_removes_one_step() {
+    let spec = applied(json!({ "channels": { "db": { "setup": null } } }));
     assert!(!spec.channels["db"].has_setup());
+
+    let spec = applied(json!({ "channels": { "db": { "setup": { "pg": null } } } }));
+    assert_eq!(
+        spec.channels["db"].setup.keys().collect::<Vec<_>>(),
+        ["truncate"]
+    );
 }
 
 #[test]

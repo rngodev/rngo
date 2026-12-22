@@ -166,17 +166,12 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
 
     let setup_report = proxy.setup_report().clone();
     for step in &setup_report.failed_steps {
-        let status = step
-            .exit_status
-            .map_or("didn't run to an exit code".to_string(), |code| {
-                format!("exited with code {code}")
-            });
         eprintln!(
-            "{} after step {} of channel `{}` (`{}`) {status}",
+            "{} teardown step `{}` of channel `{}` {}",
             style("warning:").yellow().for_stderr(),
             step.step,
             step.channel,
-            step.command,
+            step.message,
         );
     }
 

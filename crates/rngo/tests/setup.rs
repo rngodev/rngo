@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use rngo::setup::{Setup, Step};
 use rngo::{Dialect, LogError, LogWriter, Metadata, Output, ProxyBuilder, StopHandle, spec};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -125,41 +126,54 @@ fn proxy_builder(spec: &spec::Spec, log: &Arc<Recording>) -> ProxyBuilder {
         .log_writer(log.clone())
 }
 
+fn command(command: impl Into<String>) -> Value {
+    json!({ "type": "command", "command": command.into() })
+}
+
+fn service(command: impl Into<String>) -> Value {
+    json!({ "type": "service", "command": command.into() })
+}
+
+fn wait_for(command: impl Into<String>) -> Value {
+    json!({ "type": "wait", "command": command.into() })
+}
+
 #[test]
-fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() {
+fn setup_steps_run_in_order_and_teardown_runs_on_finish() {
     let trace = Trace::new();
     let spec = spec_with(
         json!({
-            "services": {
-                "server": {
-                    "command": format!("{}; echo listening; echo 'warming up' >&2; exec sleep 30", trace.append("service")),
-                    "ready": { "command": trace.has("service") }
-                }
+            "setup": {
+                "truncate": command(format!("{}; echo truncated", trace.append("truncate"))),
+                "server": service(format!(
+                    "{}; echo listening; echo 'warming up' >&2; exec sleep 30",
+                    trace.append("server")
+                )),
+                "server-up": wait_for(trace.has("server")),
+                "seed": command(trace.append("seed")),
             },
-            "before": [trace.append("before"), "echo truncated"],
-            "ready": { "command": trace.has("before") },
-            "after": [trace.append("after")]
+            "teardown": { "dump": command(trace.append("dump")) }
         }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
 
     let mut proxy = proxy_builder(&spec, &log).build().unwrap();
-    assert_eq!(trace.lines(), ["service", "before"]);
+    assert_eq!(trace.lines(), ["truncate", "server", "seed"]);
     proxy.finish().unwrap();
 
-    assert_eq!(trace.lines(), ["service", "before", "after"]);
+    assert_eq!(trace.lines(), ["truncate", "server", "seed", "dump"]);
     assert!(proxy.setup_report().exited_services.is_empty());
     assert!(proxy.setup_report().failed_steps.is_empty());
 
     let lines = log.setup_lines();
     assert!(lines.contains(&(
         "listening".to_string(),
-        json!({ "phase": "service", "service": "server" })
+        json!({ "phase": "setup", "step": "server" })
     )));
     assert!(lines.contains(&(
         "truncated".to_string(),
-        json!({ "phase": "before", "step": 2 })
+        json!({ "phase": "setup", "step": "truncate" })
     )));
 
     let stderr_levels: Vec<_> = log
@@ -173,40 +187,65 @@ fn setup_runs_services_then_before_steps_then_ready_and_after_steps_on_finish() 
     assert_eq!(stderr_levels, [rngo::Level::Warning]);
 
     let rows = log.setup_rows();
-    let service = rows.iter().find(|r| r["phase"] == "service").unwrap();
-    assert_eq!(service["channel"], "used");
-    assert_eq!(service["stopped"], true);
-    let phases: Vec<_> = rows
+    let server = rows.iter().find(|r| r["type"] == "service").unwrap();
+    assert_eq!(server["channel"], "used");
+    assert_eq!(server["step"], "server");
+    assert_eq!(server["stopped"], true);
+    let steps: Vec<_> = rows
         .iter()
-        .filter(|r| r["phase"] != "service")
-        .map(|r| {
-            (
-                r["phase"].clone(),
-                r["step"].clone(),
-                r["exit_status"].clone(),
-            )
-        })
+        .filter(|r| r["type"] != "service")
+        .map(|r| (r["phase"].clone(), r["step"].clone(), r["type"].clone()))
         .collect();
     assert_eq!(
-        phases,
+        steps,
         [
-            (json!("before"), json!(1), json!(0)),
-            (json!("before"), json!(2), json!(0)),
-            (json!("after"), json!(1), json!(0)),
+            (json!("setup"), json!("truncate"), json!("command")),
+            (json!("setup"), json!("server-up"), json!("wait")),
+            (json!("setup"), json!("seed"), json!("command")),
+            (json!("teardown"), json!("dump"), json!("command")),
         ]
     );
 }
 
 #[test]
-fn a_failed_before_step_fails_the_build_and_still_tears_down() {
+fn teardown_runs_before_services_stop() {
     let trace = Trace::new();
     let spec = spec_with(
         json!({
-            "services": {
-                "server": { "command": "exec sleep 30", "ready": { "command": "true" } }
+            "setup": {
+                "server": service(format!(
+                    "trap '{}; exit 0' TERM; {}; while true; do sleep 0.05; done",
+                    trace.append("server stopped"),
+                    trace.append("server")
+                )),
+                "server-up": wait_for(trace.has("server")),
             },
-            "before": ["echo 'no database' >&2; exit 3", trace.append("never")],
-            "after": [trace.append("after")]
+            "teardown": { "dump": command(trace.append("dump")) }
+        }),
+        json!({}),
+    );
+    let log = Arc::new(Recording::default());
+
+    proxy_builder(&spec, &log)
+        .build()
+        .unwrap()
+        .finish()
+        .unwrap();
+
+    assert_eq!(trace.lines(), ["server", "dump", "server stopped"]);
+}
+
+#[test]
+fn a_failed_setup_step_fails_the_build_and_still_tears_down() {
+    let trace = Trace::new();
+    let spec = spec_with(
+        json!({
+            "setup": {
+                "server": service("exec sleep 30"),
+                "truncate": command("echo 'no database' >&2; exit 3"),
+                "never": command(trace.append("never")),
+            },
+            "teardown": { "cleanup": command(trace.append("cleanup")) }
         }),
         json!({}),
     );
@@ -215,20 +254,24 @@ fn a_failed_before_step_fails_the_build_and_still_tears_down() {
     let error = error_of(proxy_builder(&spec, &log).build());
 
     assert!(error.contains("setup of channel `used` failed"), "{error}");
-    assert!(error.contains("before step 1"), "{error}");
+    assert!(error.contains("step `truncate`"), "{error}");
     assert!(error.contains("no database"), "{error}");
-    assert_eq!(trace.lines(), ["after"]);
+    assert_eq!(trace.lines(), ["cleanup"]);
     let rows = log.setup_rows();
     assert!(
         rows.iter()
-            .any(|r| r["phase"] == "service" && r["stopped"] == true)
+            .any(|r| r["type"] == "service" && r["stopped"] == true)
     );
 }
 
 #[test]
-fn a_ready_check_that_never_passes_times_out() {
+fn a_wait_that_never_passes_times_out() {
     let spec = spec_with(
-        json!({ "ready": { "command": "echo 'not yet' >&2; false", "timeout": "500ms" } }),
+        json!({ "setup": { "ready": {
+            "type": "wait",
+            "command": "echo 'not yet' >&2; false",
+            "timeout": "500ms"
+        } } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -237,15 +280,19 @@ fn a_ready_check_that_never_passes_times_out() {
     let error = error_of(proxy_builder(&spec, &log).build());
 
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert!(error.contains("wasn't ready within 0.5s"), "{error}");
+    assert!(
+        error.contains("step `ready` didn't pass within 0.5s"),
+        "{error}"
+    );
     assert!(error.contains("not yet"), "{error}");
 }
 
 #[test]
-fn a_service_that_exits_before_it_is_ready_fails_at_once() {
+fn a_service_that_exits_during_a_wait_fails_at_once() {
     let spec = spec_with(
-        json!({ "services": {
-            "server": { "command": "echo 'port taken' >&2; exit 1", "ready": { "command": "false" } }
+        json!({ "setup": {
+            "server": service("echo 'port taken' >&2; exit 1"),
+            "server-up": { "type": "wait", "command": "false", "timeout": "1m" },
         } }),
         json!({}),
     );
@@ -256,20 +303,44 @@ fn a_service_that_exits_before_it_is_ready_fails_at_once() {
 
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(
-        error.contains("service `server` exited with exit status: 1 before it was ready"),
+        error.contains("service `server` exited with exit status: 1 during step `server-up`"),
         "{error}"
     );
     assert!(error.contains("port taken"), "{error}");
 }
 
 #[test]
+fn a_service_that_exits_during_a_command_stops_it() {
+    let trace = Trace::new();
+    let spec = spec_with(
+        json!({ "setup": {
+            "server": service("sleep 0.2; echo 'crashed' >&2; exit 1"),
+            "migrate": command(format!("sleep 30; {}", trace.append("migrated"))),
+        } }),
+        json!({}),
+    );
+    let log = Arc::new(Recording::default());
+
+    let started = Instant::now();
+    let error = error_of(proxy_builder(&spec, &log).build());
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        error.contains("service `server` exited with exit status: 1 during step `migrate`"),
+        "{error}"
+    );
+    assert!(error.contains("crashed"), "{error}");
+    assert!(trace.lines().is_empty());
+}
+
+#[test]
 fn a_service_that_exits_mid_eval_is_reported_without_failing_finish() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "services": { "server": {
-            "command": format!("{}; sleep 0.2; exit 4", trace.append("up")),
-            "ready": { "command": trace.has("up") }
-        } } }),
+        json!({ "setup": {
+            "server": service(format!("{}; sleep 0.2; exit 4", trace.append("up"))),
+            "server-up": wait_for(trace.has("up")),
+        } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -283,16 +354,19 @@ fn a_service_that_exits_mid_eval_is_reported_without_failing_finish() {
     assert_eq!(exited[0].service, "server");
     assert_eq!(exited[0].exit_status, Some(4));
     let rows = log.setup_rows();
-    let row = rows.iter().find(|r| r["phase"] == "service").unwrap();
+    let row = rows.iter().find(|r| r["type"] == "service").unwrap();
     assert_eq!(row["stopped"], false);
     assert_eq!(row["exit_status"], 4);
 }
 
 #[test]
-fn a_failed_after_step_is_reported_and_later_ones_still_run() {
+fn a_failed_teardown_step_is_reported_and_later_ones_still_run() {
     let trace = Trace::new();
     let spec = spec_with(
-        json!({ "after": ["exit 2", trace.append("second")] }),
+        json!({ "teardown": {
+            "first": command("exit 2"),
+            "second": command(trace.append("second")),
+        } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -302,8 +376,12 @@ fn a_failed_after_step_is_reported_and_later_ones_still_run() {
 
     let failed = &proxy.setup_report().failed_steps;
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].step, 1);
-    assert_eq!(failed[0].exit_status, Some(2));
+    assert_eq!(failed[0].step, "first");
+    assert!(
+        failed[0].message.contains("exited with exit status: 2"),
+        "{}",
+        failed[0].message
+    );
     assert_eq!(trace.lines(), ["second"]);
 }
 
@@ -312,7 +390,10 @@ fn a_channel_no_effect_sends_to_runs_no_setup() {
     let trace = Trace::new();
     let spec = spec_with(
         json!({}),
-        json!({ "before": [trace.append("before")], "after": [trace.append("after")] }),
+        json!({
+            "setup": { "truncate": command(trace.append("setup")) },
+            "teardown": { "cleanup": command(trace.append("teardown")) }
+        }),
     );
     let log = Arc::new(Recording::default());
 
@@ -331,7 +412,10 @@ fn a_channel_sent_to_through_its_prototype_runs_its_setup() {
             "ping": { "prototype": "backfill", "generator": { "type": "constant", "value": 1 } }
         },
         "channels": {
-            "db": { "transport": { "type": "stdout" }, "before": [trace.append("before")] }
+            "db": {
+                "transport": { "type": "stdout" },
+                "setup": { "truncate": command(trace.append("setup")) }
+            }
         }
     }))
     .unwrap();
@@ -343,7 +427,7 @@ fn a_channel_sent_to_through_its_prototype_runs_its_setup() {
         .finish()
         .unwrap();
 
-    assert_eq!(trace.lines(), ["before"]);
+    assert_eq!(trace.lines(), ["setup"]);
 }
 
 #[test]
@@ -351,8 +435,8 @@ fn dropping_a_proxy_without_finishing_still_tears_down() {
     let trace = Trace::new();
     let spec = spec_with(
         json!({
-            "services": { "server": { "command": "exec sleep 30", "ready": { "command": "true" } } },
-            "after": [trace.append("after")]
+            "setup": { "server": service("exec sleep 30") },
+            "teardown": { "cleanup": command(trace.append("teardown")) }
         }),
         json!({}),
     );
@@ -360,13 +444,13 @@ fn dropping_a_proxy_without_finishing_still_tears_down() {
 
     drop(proxy_builder(&spec, &log).build().unwrap());
 
-    assert_eq!(trace.lines(), ["after"]);
+    assert_eq!(trace.lines(), ["teardown"]);
 }
 
 #[test]
-fn stopping_during_a_ready_wait_fails_setup_promptly() {
+fn stopping_during_a_wait_fails_setup_promptly() {
     let spec = spec_with(
-        json!({ "ready": { "command": "false", "timeout": "1m" } }),
+        json!({ "setup": { "ready": { "type": "wait", "command": "false", "timeout": "1m" } } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -385,7 +469,7 @@ fn stopping_during_a_ready_wait_fails_setup_promptly() {
 }
 
 #[test]
-fn an_http_ready_check_reads_the_url_from_the_environment() {
+fn an_http_wait_reads_the_url_from_the_environment() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -414,7 +498,11 @@ fn an_http_ready_check_reads_the_url_from_the_environment() {
         )
     };
     let spec = spec_with(
-        json!({ "ready": { "http": "${RNGO_SETUP_TEST_BASE_URL}/api/health", "timeout": "10s" } }),
+        json!({ "setup": { "health": {
+            "type": "wait",
+            "http": "${RNGO_SETUP_TEST_BASE_URL}/api/health",
+            "timeout": "10s"
+        } } }),
         json!({}),
     );
     let log = Arc::new(Recording::default());
@@ -427,20 +515,27 @@ fn an_http_ready_check_reads_the_url_from_the_environment() {
 }
 
 #[test]
-fn a_scenario_clears_or_replaces_a_channels_setup() {
+fn a_scenario_removes_replaces_or_clears_setup_steps() {
     let trace = Trace::new();
-    let mut spec = spec_with(json!({ "before": [trace.append("default")] }), json!({}));
-    for (name, before) in [
-        ("ci", json!([])),
-        ("forced", json!([trace.append("forced")])),
+    let mut spec = spec_with(
+        json!({ "setup": {
+            "truncate": command(trace.append("truncate")),
+            "seed": command(trace.append("seed")),
+        } }),
+        json!({}),
+    );
+    for (name, setup) in [
+        ("no-truncate", json!({ "truncate": null })),
+        ("forced", json!({ "seed": command(trace.append("forced")) })),
+        ("none", json!(null)),
     ] {
-        let patch = json!({ "channels": { "used": { "before": before } } });
+        let patch = json!({ "channels": { "used": { "setup": setup } } });
         spec.scenarios
             .insert(name.into(), patch.as_object().unwrap().clone());
     }
     let log = Arc::new(Recording::default());
 
-    for scenario in ["ci", "forced"] {
+    for scenario in ["no-truncate", "forced", "none"] {
         let spec = spec.with_scenario(scenario).unwrap();
         proxy_builder(&spec, &log)
             .build()
@@ -448,46 +543,71 @@ fn a_scenario_clears_or_replaces_a_channels_setup() {
             .finish()
             .unwrap();
     }
-    proxy_builder(&spec, &log)
-        .build()
-        .unwrap()
-        .finish()
-        .unwrap();
 
-    assert_eq!(trace.lines(), ["forced", "default"]);
+    assert_eq!(trace.lines(), ["seed", "truncate", "forced"]);
 }
 
 #[test]
 fn malformed_setup_is_a_parse_error_at_its_path() {
     let spec = spec_with(
         json!({
-            "services": { "server": { "command": "true", "ready": { "http": "http://x", "command": "true" } } },
-            "ready": { "command": "true", "timeout": "soon" }
+            "setup": {
+                "both": { "type": "wait", "http": "http://x", "command": "true" },
+                "soon": { "type": "wait", "command": "true", "timeout": "soon" },
+            },
+            "teardown": { "server": service("true") }
         }),
         json!({}),
     );
 
     let errors = error_of(Dialect::primitive().parse_proxy(&spec));
 
-    assert!(
-        errors.contains("channels.used.services.server.ready"),
-        "{errors}"
-    );
+    assert!(errors.contains("channels.used.setup.both"), "{errors}");
     assert!(
         errors.contains("set exactly one of `http` and `command`"),
         "{errors}"
     );
-    assert!(errors.contains("channels.used.ready.timeout"), "{errors}");
+    assert!(
+        errors.contains("channels.used.setup.soon.timeout"),
+        "{errors}"
+    );
+    assert!(
+        errors.contains("channels.used.teardown.server.type"),
+        "{errors}"
+    );
 }
 
 #[test]
-fn unknown_setup_fields_are_rejected() {
-    let error = spec::from_value(json!({
-        "effects": {},
-        "channels": { "db": { "transport": { "type": "stdout" }, "befor": ["true"] } }
-    }))
-    .unwrap_err()
-    .to_string();
+fn a_service_teardown_step_fails_the_build() {
+    let trace = Trace::new();
+    let proxy = ProxyBuilder::new()
+        .channel("db", rngo::build::stdout())
+        .setup(
+            "db",
+            Setup::new()
+                .step("truncate", Step::command(trace.append("setup")))
+                .teardown_step("server", Step::service("true")),
+        )
+        .build();
 
-    assert!(error.contains("befor"), "{error}");
+    let error = error_of(proxy);
+    assert!(
+        error.contains("teardown step `server` is a service"),
+        "{error}"
+    );
+    assert!(trace.lines().is_empty());
+}
+
+#[test]
+fn the_old_setup_fields_are_rejected() {
+    for field in ["services", "before", "ready", "after"] {
+        let mut channel = json!({ "transport": { "type": "stdout" } });
+        channel[field] = json!({});
+        let error = spec::from_value(json!({ "effects": {}, "channels": { "db": channel } }))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("unknown field"), "{error}");
+        assert!(error.contains(field), "{error}");
+    }
 }
