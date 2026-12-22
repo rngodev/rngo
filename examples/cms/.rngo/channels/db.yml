@@ -4,7 +4,9 @@ transport:
   command: psql -X -v ON_ERROR_STOP=1 "$DATABASE_URL" -c "\copy $RNGO_BATCH_TABLE_QUOTED ($RNGO_BATCH_COLUMNS_QUOTED) FROM pstdin WITH (FORMAT csv)"
 format:
   type: csv
-setup:
+hooks:
   truncate:
-    type: command
-    command: psql -X -q -v ON_ERROR_STOP=1 "$DATABASE_URL" -c 'TRUNCATE posts, authors RESTART IDENTITY CASCADE'
+    phase: setup
+    run:
+      type: command
+      command: psql -X -q -v ON_ERROR_STOP=1 "$DATABASE_URL" -c 'TRUNCATE posts, authors RESTART IDENTITY CASCADE'

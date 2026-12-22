@@ -2051,8 +2051,8 @@ fn nested_effect_subdirectories_are_an_error_naming_the_file() {
     );
 }
 
-/// A spec whose `ping` effect sends one input to channel `db`, an `exec` channel with the setup
-/// fields in `setup` (`setup`, `teardown`).
+/// A spec whose `ping` effect sends one input to channel `db`, an `exec` channel with the fields
+/// in `fields` (such as `hooks`).
 fn write_setup_fixture(base: &Path, setup: serde_json::Value) {
     fs::create_dir_all(base.join(".rngo/channels")).unwrap();
     write_yaml(
@@ -2078,10 +2078,19 @@ fn write_setup_fixture(base: &Path, setup: serde_json::Value) {
     write_yaml(base.join(".rngo/channels/db.yml"), &channel);
 }
 
-fn setup_rows(base: &Path) -> Vec<serde_json::Value> {
+/// A hook in `phase` that runs `run`.
+fn hook(phase: &str, run: serde_json::Value) -> serde_json::Value {
+    json!({ "phase": phase, "run": run })
+}
+
+fn command(command: impl Into<String>) -> serde_json::Value {
+    json!({ "type": "command", "command": command.into() })
+}
+
+fn hook_rows(base: &Path) -> Vec<serde_json::Value> {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT data FROM metadata WHERE type = 'setup' ORDER BY rowid")
+        .prepare("SELECT data FROM metadata WHERE type = 'hook' ORDER BY rowid")
         .unwrap();
     statement
         .query_map([], |row| row.get::<_, String>(0))
@@ -2098,21 +2107,21 @@ fn setup_runs_around_the_eval_and_its_output_is_logged() {
     let trace = base.join("trace");
     write_setup_fixture(
         base,
-        json!({
-            "setup": { "truncate": {
-                "type": "command",
-                "command": format!("echo truncating; {}", echo_to("before", &trace))
-            } },
-            "teardown": { "cleanup": { "type": "command", "command": echo_to("after", &trace) } }
-        }),
+        json!({ "hooks": {
+            "truncate": hook(
+                "setup",
+                command(format!("echo truncating; {}", echo_to("before", &trace)))
+            ),
+            "cleanup": hook("teardown", command(echo_to("after", &trace)))
+        } }),
     );
 
     assert!(eval(Some(base), EvalOptions::default()).unwrap());
 
     assert_eq!(fs::read_to_string(&trace).unwrap(), "before\nafter\n");
-    let phases: Vec<_> = setup_rows(base)
+    let phases: Vec<_> = hook_rows(base)
         .iter()
-        .map(|row| (row["phase"].clone(), row["step"].clone()))
+        .map(|row| (row["phase"].clone(), row["hook"].clone()))
         .collect();
     assert_eq!(
         phases,
@@ -2141,10 +2150,9 @@ fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
     let base = tmp.path();
     write_setup_fixture(
         base,
-        json!({ "setup": { "truncate": {
-            "type": "command",
-            "command": "echo 'no database' >&2; exit 1"
-        } } }),
+        json!({ "hooks": {
+            "truncate": hook("setup", command("echo 'no database' >&2; exit 1"))
+        } }),
     );
 
     let error = eval(Some(base), EvalOptions::default())
@@ -2153,7 +2161,7 @@ fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
 
     assert!(error.contains("setup of channel `db` failed"), "{error}");
     assert!(error.contains("no database"), "{error}");
-    assert_eq!(setup_rows(base)[0]["exit_status"], 1);
+    assert_eq!(hook_rows(base)[0]["exit_status"], 1);
 }
 
 #[cfg(unix)]
@@ -2164,20 +2172,22 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
     let ready = base.join("ready");
     write_setup_fixture(
         base,
-        json!({
-            "setup": {
-                "server": {
-                    "type": "service",
-                    "command": format!("touch {}; sleep 0.3; exit 3", ready.display())
-                },
-                "server-up": { "type": "wait", "command": format!("test -f {}", ready.display()) }
+        json!({ "hooks": {
+            "server": hook("setup", json!({
+                "type": "service",
+                "command": format!("touch {}; sleep 0.3; exit 3", ready.display())
+            })),
+            "server-up": {
+                "phase": "setup",
+                "needs": ["server"],
+                "run": { "type": "wait", "command": format!("test -f {}", ready.display()) }
             },
-            "teardown": { "linger": { "type": "command", "command": "sleep 0.6" } }
-        }),
+            "linger": hook("teardown", command("sleep 0.6"))
+        } }),
     );
 
     assert!(!eval(Some(base), EvalOptions::default()).unwrap());
-    let service = setup_rows(base)
+    let service = hook_rows(base)
         .into_iter()
         .find(|row| row["type"] == "service")
         .unwrap();
@@ -2187,12 +2197,12 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
 
 #[cfg(unix)]
 #[test]
-fn a_failed_teardown_step_does_not_fail_the_eval() {
+fn a_failed_teardown_hook_does_not_fail_the_eval() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     write_setup_fixture(
         base,
-        json!({ "teardown": { "cleanup": { "type": "command", "command": "exit 1" } } }),
+        json!({ "hooks": { "cleanup": hook("teardown", command("exit 1")) } }),
     );
 
     assert!(eval(Some(base), EvalOptions::default()).unwrap());
@@ -2205,10 +2215,10 @@ fn stdout_runs_no_setup() {
     let trace = base.join("trace");
     write_setup_fixture(
         base,
-        json!({
-            "setup": { "truncate": { "type": "command", "command": echo_to("before", &trace) } },
-            "teardown": { "cleanup": { "type": "command", "command": echo_to("after", &trace) } }
-        }),
+        json!({ "hooks": {
+            "truncate": hook("setup", command(echo_to("before", &trace))),
+            "cleanup": hook("teardown", command(echo_to("after", &trace)))
+        } }),
     );
 
     eval(
@@ -2230,9 +2240,9 @@ fn dry_run_reports_malformed_setup_without_running_any() {
     let trace = base.join("trace");
     write_setup_fixture(
         base,
-        json!({ "setup": {
-            "truncate": { "type": "command", "command": echo_to("before", &trace) },
-            "health": { "type": "wait", "timeout": "30s" }
+        json!({ "hooks": {
+            "truncate": hook("setup", command(echo_to("before", &trace))),
+            "health": hook("setup", json!({ "type": "wait", "timeout": "30s" }))
         } }),
     );
 
@@ -2246,7 +2256,7 @@ fn dry_run_reports_malformed_setup_without_running_any() {
     .unwrap_err()
     .to_string();
 
-    assert!(error.contains("channels.db.setup.health"), "{error}");
+    assert!(error.contains("channels.db.hooks.health.run"), "{error}");
     assert!(!trace.exists());
 }
 
@@ -2257,12 +2267,12 @@ fn a_scenario_can_clear_a_channels_setup() {
     let trace = base.join("trace");
     write_setup_fixture(
         base,
-        json!({ "setup": { "truncate": { "type": "command", "command": echo_to("before", &trace) } } }),
+        json!({ "hooks": { "truncate": hook("setup", command(echo_to("before", &trace))) } }),
     );
     write_scenario(
         base,
         "ci",
-        json!({ "channels": { "db": { "setup": { "truncate": null } } } }),
+        json!({ "channels": { "db": { "hooks": { "truncate": null } } } }),
     );
 
     eval(
@@ -2384,7 +2394,7 @@ fn stdout_keeps_the_format_a_scenario_sets_and_runs_no_setup() {
         "ci",
         json!({ "channels": { "db": {
             "format": { "type": "csv" },
-            "setup": { "truncate": { "type": "command", "command": echo_to("before", &trace) } }
+            "hooks": { "truncate": hook("setup", command(echo_to("before", &trace))) }
         } } }),
     );
 

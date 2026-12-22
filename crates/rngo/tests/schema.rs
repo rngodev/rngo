@@ -45,7 +45,7 @@ fn scenario_fields_are_optional_and_nullable() {
     let channel = &schema["$defs"]["ScenarioChannel"];
     assert!(channel.get("required").is_none());
     assert_eq!(
-        channel["properties"]["setup"]["type"],
+        channel["properties"]["hooks"]["type"],
         json!(["object", "null"])
     );
     assert_eq!(channel["additionalProperties"], json!(false));

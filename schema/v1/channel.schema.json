@@ -1,127 +1,154 @@
 {
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "transport": {
-      "$ref": "#/$defs/Transport",
-      "description": "How the channel delivers inputs."
+  "$defs": {
+    "Hook": {
+      "additionalProperties": false,
+      "description": "A command, service or check rngo runs around an eval, in one `phase`, once the hooks it\n`needs` have succeeded.",
+      "properties": {
+        "needs": {
+          "description": "Hooks of the same channel that must succeed before this one starts. Hooks that don't\nneed each other may run at the same time. A teardown hook can need setup hooks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "When the hook runs: `setup`, before the eval sends its first input (a failure stops the\neval), or `teardown`, once the eval ends, however it ends, before rngo stops the services\n(a failure is a warning)."
+        },
+        "run": {
+          "$ref": "#/$defs/Run",
+          "description": "What the hook does: `command`, `service` or `wait`."
+        }
+      },
+      "required": [
+        "phase",
+        "run"
+      ],
+      "type": "object"
     },
+    "Phase": {
+      "description": "When a hook runs.",
+      "enum": [
+        "setup",
+        "teardown"
+      ],
+      "type": "string"
+    },
+    "Run": {
+      "description": "What a hook does: a `type` plus that type's fields.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Runs `command` to completion; it fails if the command exits non-zero.",
+          "properties": {
+            "command": {
+              "description": "The shell command to run.",
+              "type": "string"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Starts a long-running `command` that stays up until the eval ends. The hook succeeds once\nthe command has started; a `wait` hook that needs it waits until it's ready. Setup only.",
+          "properties": {
+            "command": {
+              "description": "The shell command that runs the service.",
+              "type": "string"
+            },
+            "type": {
+              "const": "service",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Retries a check until it passes or its `timeout` runs out.",
+          "properties": {
+            "command": {
+              "description": "A shell command that must exit zero.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "http": {
+              "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout": {
+              "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "wait",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Transport": {
+      "additionalProperties": true,
+      "description": "How a channel delivers inputs: a `type` plus that type's own fields.",
+      "properties": {
+        "type": {
+          "description": "The transport type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`hooks`).",
+  "properties": {
     "format": {
       "description": "How each input is rendered before the transport gets it: a `type` plus that type's own fields."
     },
-    "setup": {
-      "type": "object",
+    "hooks": {
       "additionalProperties": {
-        "$ref": "#/$defs/SetupStep"
+        "$ref": "#/$defs/Hook"
       },
-      "description": "Steps run in order before the eval sends its first input here: `command`, `service` or\n`wait`. A failed step stops the eval."
+      "description": "Commands, services and checks rngo runs around an eval that sends inputs here, by name.",
+      "type": "object"
     },
-    "teardown": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/SetupStep"
-      },
-      "description": "Steps run in order once the eval ends, however it ends, before rngo stops the setup's\nservices: `command` or `wait`. A failed step is a warning."
+    "transport": {
+      "$ref": "#/$defs/Transport",
+      "description": "How the channel delivers inputs."
     }
   },
   "required": [
     "transport"
   ],
-  "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`setup`, `teardown`).",
   "title": "Channel",
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$defs": {
-    "Transport": {
-      "type": "object",
-      "properties": {
-        "type": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The transport type. Built in: `stream` (one long-lived `command`, one line per input on its\nstdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and\n`batch` (appends inputs to a file in the run directory and runs `command` on each full\nfile, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the\ninputs per batch, 10000 by default, and a partial batch is sent before the run switches to\nanother channel or waits in `--realtime`; `split: effect` writes\none file per effect and column list, loaded parents first, and sets `RNGO_BATCH_EFFECT`,\n`RNGO_BATCH_TABLE` and `RNGO_BATCH_COLUMNS`, plus `RNGO_BATCH_TABLE_QUOTED` and\n`RNGO_BATCH_COLUMNS_QUOTED` with each name double-quoted)."
-        }
-      },
-      "additionalProperties": true,
-      "description": "How a channel delivers inputs: a `type` plus that type's own fields."
-    },
-    "SetupStep": {
-      "oneOf": [
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "command"
-            },
-            "command": {
-              "type": "string",
-              "description": "The shell command to run."
-            }
-          },
-          "required": [
-            "type",
-            "command"
-          ],
-          "description": "Runs `command` to completion; it fails if the command exits non-zero."
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "service"
-            },
-            "command": {
-              "type": "string",
-              "description": "The shell command that runs the service."
-            }
-          },
-          "required": [
-            "type",
-            "command"
-          ],
-          "description": "Starts a long-running `command` that stays up until the eval ends. The next step starts\nright away; add a `wait` step to wait until it's ready."
-        },
-        {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "type": {
-              "type": "string",
-              "const": "wait"
-            },
-            "http": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment."
-            },
-            "command": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "A shell command that must exit zero."
-            },
-            "timeout": {
-              "type": [
-                "string",
-                "null"
-              ],
-              "description": "How long to keep checking, e.g. `30s` (the default) or `2m`."
-            }
-          },
-          "description": "Retries a check until it passes or its `timeout` runs out.",
-          "required": [
-            "type"
-          ]
-        }
-      ],
-      "description": "One step of a channel's `setup` or `teardown`: a `type` plus that type's fields."
-    }
-  }
+  "type": "object"
 }

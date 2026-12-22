@@ -1,5 +1,6 @@
 {
-  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
   "properties": {
     "type": {
       "type": [
@@ -8,7 +9,6 @@
       ]
     }
   },
-  "additionalProperties": true,
   "title": "Signal",
-  "$schema": "https://json-schema.org/draft/2020-12/schema"
+  "type": "object"
 }

@@ -1174,7 +1174,7 @@ mod tests {
         channel.finish().unwrap();
         assert_eq!(
             fs::read_to_string(&log).unwrap(),
-            "\"Posts\"\"Archive\"|\"id\",\"createdAt\",\"say \"\"hi\"\"\"\n"
+            "\"Posts\"\"Archive\"|\"createdAt\",\"id\",\"say \"\"hi\"\"\"\n"
         );
     }
 

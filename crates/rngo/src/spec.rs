@@ -308,7 +308,7 @@ pub struct Effect {
 pub struct Format {
     /// The format type. Built in: `sql` (an `INSERT` into the effect's `metadata.table`, else a
     /// table named after the effect), `csv` (the `data` object as one CSV row, no header, one
-    /// field per key in the order written) and `template` (a Handlebars `template` over the input).
+    /// field per key in key order) and `template` (a Handlebars `template` over the input).
     #[serde(rename = "type")]
     pub kind: Option<String>,
     #[serde(flatten)]
@@ -335,7 +335,7 @@ pub struct GeneratorType {
 }
 
 /// Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands
-/// rngo runs around an eval that sends inputs here (`setup`, `teardown`).
+/// rngo runs around an eval that sends inputs here (`hooks`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -346,14 +346,9 @@ pub struct Channel {
     /// How each input is rendered before the transport gets it: a `type` plus that type's own fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Value>,
-    /// Steps run in order before the eval sends its first input here: `command`, `service` or
-    /// `wait`. A failed step stops the eval.
+    /// Commands, services and checks rngo runs around an eval that sends inputs here, by name.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub setup: IndexMap<String, SetupStep>,
-    /// Steps run in order once the eval ends, however it ends, before rngo stops the setup's
-    /// services: `command` or `wait`. A failed step is a warning.
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub teardown: IndexMap<String, SetupStep>,
+    pub hooks: IndexMap<String, Hook>,
 }
 
 impl Channel {
@@ -362,14 +357,13 @@ impl Channel {
         Channel {
             transport,
             format: None,
-            setup: IndexMap::new(),
-            teardown: IndexMap::new(),
+            hooks: IndexMap::new(),
         }
     }
 
-    /// Whether the channel has any `setup` or `teardown` steps.
-    pub fn has_setup(&self) -> bool {
-        !self.setup.is_empty() || !self.teardown.is_empty()
+    /// Whether the channel has any hooks.
+    pub fn has_hooks(&self) -> bool {
+        !self.hooks.is_empty()
     }
 }
 
@@ -410,19 +404,59 @@ impl Transport {
     }
 }
 
-/// One step of a channel's `setup` or `teardown`: a `type` plus that type's fields.
+/// A command, service or check rngo runs around an eval, in one `phase`, once the hooks it
+/// `needs` have succeeded.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Hook {
+    /// When the hook runs: `setup`, before the eval sends its first input (a failure stops the
+    /// eval), or `teardown`, once the eval ends, however it ends, before rngo stops the services
+    /// (a failure is a warning).
+    pub phase: Phase,
+    /// Hooks of the same channel that must succeed before this one starts. Hooks that don't
+    /// need each other may run at the same time. A teardown hook can need setup hooks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// What the hook does: `command`, `service` or `wait`.
+    pub run: Run,
+}
+
+impl Hook {
+    /// A hook in `phase` that runs `run` and needs nothing.
+    pub fn new(phase: Phase, run: Run) -> Self {
+        Hook {
+            phase,
+            needs: vec![],
+            run,
+        }
+    }
+}
+
+/// When a hook runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Phase {
+    Setup,
+    Teardown,
+}
+
+/// What a hook does: a `type` plus that type's fields.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
-pub enum SetupStep {
+pub enum Run {
     /// Runs `command` to completion; it fails if the command exits non-zero.
     Command {
         /// The shell command to run.
         command: String,
     },
-    /// Starts a long-running `command` that stays up until the eval ends. The next step starts
-    /// right away; add a `wait` step to wait until it's ready.
+    /// Starts a long-running `command` that stays up until the eval ends. The hook succeeds once
+    /// the command has started; a `wait` hook that needs it waits until it's ready. Setup only.
     Service {
         /// The shell command that runs the service.
         command: String,
@@ -431,24 +465,24 @@ pub enum SetupStep {
     Wait(Ready),
 }
 
-impl SetupStep {
-    /// A `command` step.
+impl Run {
+    /// A `command` run.
     pub fn command(command: impl Into<String>) -> Self {
-        SetupStep::Command {
+        Run::Command {
             command: command.into(),
         }
     }
 
-    /// A `service` step.
+    /// A `service` run.
     pub fn service(command: impl Into<String>) -> Self {
-        SetupStep::Service {
+        Run::Service {
             command: command.into(),
         }
     }
 
-    /// A `wait` step.
+    /// A `wait` run.
     pub fn wait(ready: Ready) -> Self {
-        SetupStep::Wait(ready)
+        Run::Wait(ready)
     }
 }
 
@@ -653,6 +687,14 @@ mod tests {
                 "services",
             ),
             (
+                json!({ "transport": { "type": "stdout" }, "setup": {} }),
+                "setup",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "teardown": {} }),
+                "teardown",
+            ),
+            (
                 json!({ "transport": { "type": "stdout" }, "scenarios": {} }),
                 "scenarios",
             ),
@@ -667,56 +709,62 @@ mod tests {
     }
 
     #[test]
-    fn setup_steps_keep_their_order_and_types() {
+    fn hooks_parse_their_phase_needs_and_run() {
         let spec = parse(json!({
             "effects": {},
             "channels": { "db": {
                 "transport": { "type": "stdout" },
-                "setup": {
-                    "pg": { "type": "service", "command": "postgres" },
-                    "pg-up": { "type": "wait", "command": "pg_isready", "timeout": "1m" },
-                    "truncate": { "type": "command", "command": "truncate" }
-                },
-                "teardown": { "dump": { "type": "command", "command": "dump" } }
+                "hooks": {
+                    "pg": { "phase": "setup", "run": { "type": "service", "command": "postgres" } },
+                    "pg-up": {
+                        "phase": "setup",
+                        "needs": ["pg"],
+                        "run": { "type": "wait", "command": "pg_isready", "timeout": "1m" }
+                    },
+                    "dump": { "phase": "teardown", "run": { "type": "command", "command": "dump" } }
+                }
             } }
         }))
         .unwrap();
-        let channel = &spec.channels["db"];
-        assert_eq!(
-            channel.setup.keys().collect::<Vec<_>>(),
-            ["pg", "pg-up", "truncate"]
-        );
+        let hooks = &spec.channels["db"].hooks;
+        assert!(matches!(&hooks["pg"].run, Run::Service { command } if command == "postgres"));
+        assert_eq!(hooks["pg-up"].needs, ["pg"]);
         assert!(
-            matches!(&channel.setup["pg"], SetupStep::Service { command } if command == "postgres")
+            matches!(&hooks["pg-up"].run, Run::Wait(ready) if ready.command.as_deref() == Some("pg_isready") && ready.timeout.as_deref() == Some("1m"))
         );
-        assert!(
-            matches!(&channel.setup["pg-up"], SetupStep::Wait(ready) if ready.command.as_deref() == Some("pg_isready") && ready.timeout.as_deref() == Some("1m"))
-        );
-        assert!(matches!(
-            &channel.teardown["dump"],
-            SetupStep::Command { .. }
-        ));
+        assert_eq!(hooks["dump"].phase, Phase::Teardown);
     }
 
     #[test]
-    fn a_setup_step_rejects_unknown_types_and_fields() {
-        for (step, expected) in [
-            (json!({ "type": "nope" }), "unknown variant `nope`"),
+    fn a_hook_rejects_unknown_types_and_fields_and_needs_its_phase_and_run() {
+        for (hook, expected) in [
             (
-                json!({ "type": "command", "command": "true", "ready": {} }),
+                json!({ "phase": "setup", "run": { "type": "nope" } }),
+                "unknown variant `nope`",
+            ),
+            (
+                json!({ "phase": "setup", "run": { "type": "command", "command": "true", "ready": {} } }),
                 "unknown field `ready`",
             ),
             (
-                json!({ "type": "wait", "http": "http://x", "size": 1 }),
-                "unknown field `size`",
+                json!({ "phase": "setup", "after": [], "run": { "type": "command", "command": "true" } }),
+                "unknown field `after`",
             ),
-            (json!({ "command": "true" }), "missing field `type`"),
+            (
+                json!({ "phase": "before", "run": { "type": "command", "command": "true" } }),
+                "unknown variant `before`",
+            ),
+            (
+                json!({ "run": { "type": "command", "command": "true" } }),
+                "missing field `phase`",
+            ),
+            (json!({ "phase": "setup" }), "missing field `run`"),
         ] {
             let message = channel_errors(json!({
                 "transport": { "type": "stdout" },
-                "setup": { "step": step }
+                "hooks": { "truncate": hook }
             }));
-            assert!(message.contains("`channels.db.setup.step"), "{message}");
+            assert!(message.contains("`channels.db.hooks.truncate"), "{message}");
             assert!(message.contains(expected), "{message}");
         }
     }

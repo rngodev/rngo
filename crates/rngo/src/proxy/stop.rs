@@ -31,7 +31,7 @@ impl StopHandle {
     /// e.g. before exiting on a second Ctrl-C, when the proxy won't get to stop them.
     pub fn kill_processes(&self) {
         for pid in self.processes().drain(..) {
-            super::setup::kill_tree(pid, true);
+            super::hooks::kill_tree(pid, true);
         }
     }
 

@@ -20,7 +20,7 @@ impl CsvFormat {
 }
 
 /// Builds the `csv` format, which renders an input's `data` object as one CSV row with no header,
-/// one field per key in the order the keys were written.
+/// one field per key in key order.
 ///
 /// `null` is an empty field, strings are always quoted, and arrays and objects are quoted JSON.
 /// Data that isn't an object is a format failure, reported as an error output. Pair it with a
@@ -96,9 +96,9 @@ mod tests {
     }
 
     #[test]
-    fn writes_one_field_per_key_in_the_order_written() {
+    fn writes_one_field_per_key_in_key_order() {
         let row = format(json!({ "b": 1, "a": 2.5, "c": true })).unwrap();
-        assert_eq!(row, "1,2.5,true");
+        assert_eq!(row, "2.5,1,true");
     }
 
     #[test]

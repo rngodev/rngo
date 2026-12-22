@@ -20,9 +20,9 @@ fn spec(scenario: Value) -> Value {
         "channels": {
             "db": {
                 "transport": { "type": "batch", "command": "load", "size": 5 },
-                "setup": {
-                    "pg": { "type": "service", "command": "postgres" },
-                    "truncate": { "type": "command", "command": "truncate" }
+                "hooks": {
+                    "pg": { "phase": "setup", "run": { "type": "service", "command": "postgres" } },
+                    "truncate": { "phase": "setup", "run": { "type": "command", "command": "truncate" } }
                 }
             }
         },
@@ -83,7 +83,7 @@ fn a_new_type_leaves_no_fields_of_the_old_one() {
 
     assert!(spec.channels["db"].transport.fields.is_empty());
     assert_eq!(
-        spec.channels["db"].setup.keys().collect::<Vec<_>>(),
+        spec.channels["db"].hooks.keys().collect::<Vec<_>>(),
         ["pg", "truncate"]
     );
     assert_eq!(
@@ -93,13 +93,13 @@ fn a_new_type_leaves_no_fields_of_the_old_one() {
 }
 
 #[test]
-fn null_clears_setup_or_removes_one_step() {
-    let spec = applied(json!({ "channels": { "db": { "setup": null } } }));
-    assert!(!spec.channels["db"].has_setup());
+fn null_clears_hooks_or_removes_one_hook() {
+    let spec = applied(json!({ "channels": { "db": { "hooks": null } } }));
+    assert!(!spec.channels["db"].has_hooks());
 
-    let spec = applied(json!({ "channels": { "db": { "setup": { "pg": null } } } }));
+    let spec = applied(json!({ "channels": { "db": { "hooks": { "pg": null } } } }));
     assert_eq!(
-        spec.channels["db"].setup.keys().collect::<Vec<_>>(),
+        spec.channels["db"].hooks.keys().collect::<Vec<_>>(),
         ["truncate"]
     );
 }
