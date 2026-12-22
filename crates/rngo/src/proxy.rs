@@ -1,15 +1,15 @@
 pub mod channel;
 pub mod format;
+pub mod hooks;
 pub(crate) mod output;
-pub mod setup;
 mod stop;
 
 use crate::error::{BuildError, BuildErrors};
 use crate::{Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
 use channel::{Channel, ChannelBuildContext, ChannelBuilder, SendContext};
+use hooks::{HookReport, HookRunner, Hooks, OnHook};
 use jiff::Timestamp;
 use output::{LogRow, OutputSender};
-use setup::{OnSetup, Setup, SetupReport, SetupRunner};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ pub struct Proxy {
     last_channel: Option<String>,
     started: bool,
     finished: bool,
-    setup: SetupRunner,
+    hooks: HookRunner,
 }
 
 impl Proxy {
@@ -137,9 +137,9 @@ impl Proxy {
     }
 
     /// Records the `simulation_end` timing (if anything was sent), finishes every channel, then
-    /// tears down the channels' setups (stopping services and running `after` steps), returning
+    /// tears down the channels' hooks (running teardown hooks, then stopping services), returning
     /// the first channel error once all that is done and the outputs are logged. What went wrong
-    /// in setup meanwhile is in [`Proxy::setup_report`].
+    /// in hooks meanwhile is in [`Proxy::hook_report`].
     pub fn finish(&mut self) -> Result<(), ProxyError> {
         if self.started && !self.finished {
             self.finished = true;
@@ -157,15 +157,15 @@ impl Proxy {
             }
         }
         self.drain_outputs()?;
-        self.setup.teardown();
+        self.hooks.teardown();
         self.drain_outputs()?;
         failure.map_or(Ok(()), |error| Err(error.into()))
     }
 
-    /// Services that exited on their own and `after` steps that failed; complete once
-    /// [`Proxy::finish`] has returned.
-    pub fn setup_report(&self) -> &SetupReport {
-        self.setup.report()
+    /// Services that exited on their own and teardown hooks that failed or were skipped; complete
+    /// once [`Proxy::finish`] has returned.
+    pub fn hook_report(&self) -> &HookReport {
+        self.hooks.report()
     }
 
     fn record_timing(&self, key: &str) -> Result<(), LogError> {
@@ -189,7 +189,7 @@ impl Proxy {
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        self.setup.teardown();
+        self.hooks.teardown();
         let _ = self.drain_outputs();
     }
 }
@@ -197,10 +197,10 @@ impl Drop for Proxy {
 pub struct ProxyBuilder {
     log_writer: Option<Arc<dyn LogWriter>>,
     channel_builders: Vec<(String, Box<dyn ChannelBuilder>)>,
-    setups: Vec<(String, Setup)>,
+    hooks: Vec<(String, Hooks)>,
     realtime: bool,
     on_wait: Option<OnWait>,
-    on_setup: Option<OnSetup>,
+    on_hook: Option<OnHook>,
     stop: StopHandle,
     dir: Option<PathBuf>,
 }
@@ -210,11 +210,11 @@ impl ProxyBuilder {
         Self {
             log_writer: None,
             channel_builders: vec![],
-            setups: vec![],
+            hooks: vec![],
             dir: None,
             realtime: false,
             on_wait: None,
-            on_setup: None,
+            on_hook: None,
             stop: StopHandle::new(),
         }
     }
@@ -244,9 +244,9 @@ impl ProxyBuilder {
         self
     }
 
-    /// Called with a one-line description of each thing a setup starts, e.g. to show progress.
-    pub fn on_setup(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
-        self.on_setup = Some(Box::new(f));
+    /// Called with a one-line description of each hook as it starts, e.g. to show progress.
+    pub fn on_hook(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
+        self.on_hook = Some(Box::new(f));
         self
     }
 
@@ -266,14 +266,14 @@ impl ProxyBuilder {
         self
     }
 
-    /// Gives the channel under `key` a setup, which `build` runs (channels in key order) before
-    /// building any channel, and [`Proxy::finish`] tears down.
-    pub fn setup(mut self, key: impl Into<String>, setup: Setup) -> Self {
-        self.setups.push((key.into(), setup));
+    /// Gives the channel under `key` hooks: `build` runs their setup phase (channels in key order)
+    /// before building any channel, and [`Proxy::finish`] runs their teardown phase.
+    pub fn hooks(mut self, key: impl Into<String>, hooks: Hooks) -> Self {
+        self.hooks.push((key.into(), hooks));
         self
     }
 
-    /// Runs the channels' setups, then builds the channels. If either fails, tears down what setup
+    /// Runs the channels' setup hooks, then builds the channels. If either fails, tears down what
     /// started (logging its outputs) before returning the errors.
     pub fn build(mut self) -> Result<Proxy, BuildErrors> {
         let mut errors = vec![];
@@ -285,14 +285,14 @@ impl ProxyBuilder {
             .take()
             .unwrap_or_else(|| Arc::new(SimpleLog::new()));
 
-        for (key, _) in &self.setups {
+        for (key, _) in &self.hooks {
             if !self
                 .channel_builders
                 .iter()
                 .any(|(channel, _)| channel == key)
             {
                 errors.push(BuildError::proxy(format!(
-                    "setup for unknown channel `{key}`"
+                    "hooks for unknown channel `{key}`"
                 )));
             }
         }
@@ -300,12 +300,11 @@ impl ProxyBuilder {
             return Err(errors.into());
         }
 
-        let mut setup =
-            SetupRunner::new(output_tx.clone(), self.stop.clone(), self.on_setup.take());
-        let mut setups = std::mem::take(&mut self.setups);
-        setups.sort_by(|a, b| a.0.cmp(&b.0));
-        for (key, channel_setup) in setups {
-            if let Err(error) = setup.run(&key, channel_setup) {
+        let mut runner = HookRunner::new(output_tx.clone(), self.stop.clone(), self.on_hook.take());
+        let mut hooks = std::mem::take(&mut self.hooks);
+        hooks.sort_by(|a, b| a.0.cmp(&b.0));
+        for (key, channel_hooks) in hooks {
+            if let Err(error) = runner.run(&key, channel_hooks) {
                 errors.push(error);
                 break;
             }
@@ -329,7 +328,7 @@ impl ProxyBuilder {
         }
 
         if !errors.is_empty() {
-            setup.teardown();
+            runner.teardown();
             drop(output_tx);
             drain(&output_rx, log_writer.as_ref());
             return Err(errors.into());
@@ -345,7 +344,7 @@ impl ProxyBuilder {
             last_channel: None,
             started: false,
             finished: false,
-            setup,
+            hooks: runner,
         })
     }
 }

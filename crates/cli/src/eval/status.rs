@@ -140,18 +140,18 @@ fn channel_line(channel: &str, inputs: u64, outputs: u64) -> String {
     )
 }
 
-/// Whether a channel's setup, not the channel itself, reported `output`.
-fn is_setup(output: &Output) -> bool {
+/// Whether a channel's hook, not the channel itself, reported `output`.
+fn is_hook(output: &Output) -> bool {
     output
         .metadata
         .iter()
-        .any(|metadata| metadata.kind == "setup")
+        .any(|metadata| metadata.kind == "hook")
 }
 
 /// A line reporting a service that exited on its own, if `metadata` records one.
 fn service_exit(metadata: &Metadata) -> Option<String> {
     let data = metadata.data.as_ref()?;
-    if metadata.kind != "setup" || data["phase"] != "service" || data["stopped"] != false {
+    if metadata.kind != "hook" || data["type"] != "service" || data["stopped"] != false {
         return None;
     }
     let status = match data["exit_status"].as_i64() {
@@ -161,7 +161,7 @@ fn service_exit(metadata: &Metadata) -> Option<String> {
     Some(format!(
         "{} service `{}` of channel `{}` exited with {status}",
         style("warning:").yellow().for_stderr(),
-        data["service"].as_str().unwrap_or_default(),
+        data["hook"].as_str().unwrap_or_default(),
         data["channel"].as_str().unwrap_or_default(),
     ))
 }
@@ -206,7 +206,7 @@ impl LogWriter for StatusWriter {
     }
 
     fn push_output(&self, output: Output) -> Result<(), LogError> {
-        if !is_setup(&output) {
+        if !is_hook(&output) {
             let mut display = self.display();
             display
                 .stats

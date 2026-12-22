@@ -2,41 +2,16 @@
   "$defs": {
     "Channel": {
       "additionalProperties": false,
-      "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).",
+      "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`hooks`).",
       "properties": {
-        "after": {
-          "description": "Commands run in order once the eval ends, however it ends.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "before": {
-          "description": "Commands run in order, each to completion, once the services are ready; one that exits\nnon-zero stops the eval.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
         "format": {
           "description": "How each input is rendered before the transport gets it: a `type` plus that type's own fields."
         },
-        "ready": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ready"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "A check that must pass after the `before` steps, before any input is sent."
-        },
-        "services": {
+        "hooks": {
           "additionalProperties": {
-            "$ref": "#/$defs/Service"
+            "$ref": "#/$defs/Hook"
           },
-          "description": "Long-running processes, by name, started before the `before` steps and stopped when the\neval ends.",
+          "description": "Commands, services and checks rngo runs around an eval that sends inputs here, by name.",
           "type": "object"
         },
         "transport": {
@@ -137,6 +112,40 @@
       ],
       "type": "object"
     },
+    "Hook": {
+      "additionalProperties": false,
+      "description": "A command, service or check rngo runs around an eval, in one `phase`, once the hooks it\n`needs` have succeeded.",
+      "properties": {
+        "needs": {
+          "description": "Hooks of the same channel that must succeed before this one starts. Hooks that don't\nneed each other may run at the same time. A teardown hook can need setup hooks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "When the hook runs: `setup`, before the eval sends its first input (a failure stops the\neval), or `teardown`, once the eval ends, however it ends, before rngo stops the services\n(a failure is a warning)."
+        },
+        "run": {
+          "$ref": "#/$defs/Run",
+          "description": "What the hook does: `command`, `service` or `wait`."
+        }
+      },
+      "required": [
+        "phase",
+        "run"
+      ],
+      "type": "object"
+    },
+    "Phase": {
+      "description": "When a hook runs.",
+      "enum": [
+        "setup",
+        "teardown"
+      ],
+      "type": "string"
+    },
     "Prototype": {
       "additionalProperties": false,
       "description": "Named defaults for the effects that name it, which can each override them; a missing part stays unset.",
@@ -170,33 +179,83 @@
       },
       "type": "object"
     },
-    "Ready": {
-      "additionalProperties": false,
-      "description": "A readiness check: exactly one of `http` and `command`.",
-      "properties": {
-        "command": {
-          "description": "A shell command that must exit zero.",
-          "type": [
-            "string",
-            "null"
-          ]
+    "Run": {
+      "description": "What a hook does: a `type` plus that type's fields.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Runs `command` to completion; it fails if the command exits non-zero.",
+          "properties": {
+            "command": {
+              "description": "The shell command to run.",
+              "type": "string"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command"
+          ],
+          "type": "object"
         },
-        "http": {
-          "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
-          "type": [
-            "string",
-            "null"
-          ]
+        {
+          "additionalProperties": false,
+          "description": "Starts a long-running `command` that stays up until the eval ends. The hook succeeds once\nthe command has started; a `wait` hook that needs it waits until it's ready. Setup only.",
+          "properties": {
+            "command": {
+              "description": "The shell command that runs the service.",
+              "type": "string"
+            },
+            "type": {
+              "const": "service",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command"
+          ],
+          "type": "object"
         },
-        "timeout": {
-          "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
-          "type": [
-            "string",
-            "null"
-          ]
+        {
+          "additionalProperties": false,
+          "description": "Retries a check until it passes or its `timeout` runs out.",
+          "properties": {
+            "command": {
+              "description": "A shell command that must exit zero.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "http": {
+              "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout": {
+              "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "wait",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
-      },
-      "type": "object"
+      ]
     },
     "Scenario": {
       "additionalProperties": false,
@@ -321,54 +380,23 @@
     },
     "ScenarioChannel": {
       "additionalProperties": false,
-      "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).",
+      "description": "Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands\nrngo runs around an eval that sends inputs here (`hooks`).",
       "properties": {
-        "after": {
-          "description": "Commands run in order once the eval ends, however it ends.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
-        "before": {
-          "description": "Commands run in order, each to completion, once the services are ready; one that exits\nnon-zero stops the eval.",
-          "items": {
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        },
         "format": {
           "description": "How each input is rendered before the transport gets it: a `type` plus that type's own fields."
         },
-        "ready": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScenarioReady"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "A check that must pass after the `before` steps, before any input is sent."
-        },
-        "services": {
+        "hooks": {
           "additionalProperties": {
             "anyOf": [
               {
-                "$ref": "#/$defs/ScenarioService"
+                "$ref": "#/$defs/ScenarioHook"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "description": "Long-running processes, by name, started before the `before` steps and stopped when the\neval ends.",
+          "description": "Commands, services and checks rngo runs around an eval that sends inputs here, by name.",
           "type": [
             "object",
             "null"
@@ -484,6 +512,53 @@
       },
       "type": "object"
     },
+    "ScenarioHook": {
+      "additionalProperties": false,
+      "description": "A command, service or check rngo runs around an eval, in one `phase`, once the hooks it\n`needs` have succeeded.",
+      "properties": {
+        "needs": {
+          "description": "Hooks of the same channel that must succeed before this one starts. Hooks that don't\nneed each other may run at the same time. A teardown hook can need setup hooks.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "phase": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioPhase"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the hook runs: `setup`, before the eval sends its first input (a failure stops the\neval), or `teardown`, once the eval ends, however it ends, before rngo stops the services\n(a failure is a warning)."
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScenarioRun"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the hook does: `command`, `service` or `wait`."
+        }
+      },
+      "type": "object"
+    },
+    "ScenarioPhase": {
+      "description": "When a hook runs.",
+      "enum": [
+        "setup",
+        "teardown"
+      ],
+      "type": "string"
+    },
     "ScenarioPrototype": {
       "additionalProperties": false,
       "description": "Named defaults for the effects that name it, which can each override them; a missing part stays unset.",
@@ -517,58 +592,78 @@
       },
       "type": "object"
     },
-    "ScenarioReady": {
-      "additionalProperties": false,
-      "description": "A readiness check: exactly one of `http` and `command`.",
-      "properties": {
-        "command": {
-          "description": "A shell command that must exit zero.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "http": {
-          "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "timeout": {
-          "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "type": "object"
-    },
-    "ScenarioService": {
-      "additionalProperties": false,
-      "description": "A long-running process a channel starts before its first input.",
-      "properties": {
-        "command": {
-          "description": "The shell command that runs the service.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "ready": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ScenarioReady"
+    "ScenarioRun": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "description": "Runs `command` to completion; it fails if the command exits non-zero.",
+          "properties": {
+            "command": {
+              "description": "The shell command to run.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
-            {
-              "type": "null"
+            "type": {
+              "const": "command",
+              "type": "string"
             }
-          ],
-          "description": "The check that must pass before the service counts as started."
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Starts a long-running `command` that stays up until the eval ends. The hook succeeds once\nthe command has started; a `wait` hook that needs it waits until it's ready. Setup only.",
+          "properties": {
+            "command": {
+              "description": "The shell command that runs the service.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "service",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Retries a check until it passes or its `timeout` runs out.",
+          "properties": {
+            "command": {
+              "description": "A shell command that must exit zero.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "http": {
+              "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "timeout": {
+              "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "wait",
+              "type": "string"
+            }
+          },
+          "type": "object"
         }
-      },
-      "type": "object"
+      ],
+      "description": "What a hook does: a `type` plus that type's fields."
     },
     "ScenarioSignal": {
       "additionalProperties": true,
@@ -642,25 +737,6 @@
         }
       ],
       "description": "An effect's `trigger`: a clock rate expression, or a `{ type, ... }` trigger object."
-    },
-    "Service": {
-      "additionalProperties": false,
-      "description": "A long-running process a channel starts before its first input.",
-      "properties": {
-        "command": {
-          "description": "The shell command that runs the service.",
-          "type": "string"
-        },
-        "ready": {
-          "$ref": "#/$defs/Ready",
-          "description": "The check that must pass before the service counts as started."
-        }
-      },
-      "required": [
-        "command",
-        "ready"
-      ],
-      "type": "object"
     },
     "Signal": {
       "additionalProperties": true,

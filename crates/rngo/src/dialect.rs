@@ -8,7 +8,7 @@ use crate::error::{ParseError, ParseErrors};
 use crate::moment::Moment;
 use crate::proxy::channel::{ChannelBuilder, ChannelParseContext, ChannelParser};
 use crate::proxy::format::FormatParser;
-use crate::proxy::{Proxy, ProxyBuilder, setup};
+use crate::proxy::{Proxy, ProxyBuilder, hooks};
 use crate::spec::{self, Spec};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -285,10 +285,10 @@ impl Dialect {
         let used = used_channels(spec);
 
         for (key, channel) in &spec.channels {
-            if channel.has_setup() {
-                match setup::parse(channel) {
+            if channel.has_hooks() {
+                match hooks::parse(channel) {
                     Ok(parsed) if used.contains(key.as_str()) => {
-                        proxy_builder = proxy_builder.setup(key.clone(), parsed);
+                        proxy_builder = proxy_builder.hooks(key.clone(), parsed);
                     }
                     Ok(_) => {}
                     Err(e) => errors.extend(e.into_iter().map(|e| e.prefixed(&["channels", key]))),

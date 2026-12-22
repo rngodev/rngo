@@ -115,9 +115,9 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         .log_writer(writer.clone())
         .stop_handle(stop.clone())
         .dir(&eval_dir)
-        .on_setup(move |message| {
+        .on_hook(move |message| {
             progress.notice(
-                &style(format!("setup: {message}"))
+                &style(format!("hook: {message}"))
                     .dim()
                     .for_stderr()
                     .to_string(),
@@ -164,19 +164,22 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
     }
     writer.finish();
 
-    let setup_report = proxy.setup_report().clone();
-    for step in &setup_report.failed_steps {
-        let status = step
-            .exit_status
-            .map_or("didn't run to an exit code".to_string(), |code| {
-                format!("exited with code {code}")
-            });
+    let hook_report = proxy.hook_report().clone();
+    for hook in &hook_report.failed_hooks {
         eprintln!(
-            "{} after step {} of channel `{}` (`{}`) {status}",
+            "{} teardown hook `{}` of channel `{}` {}",
             style("warning:").yellow().for_stderr(),
-            step.step,
-            step.channel,
-            step.command,
+            hook.hook,
+            hook.channel,
+            hook.message,
+        );
+    }
+    for hook in &hook_report.skipped_hooks {
+        eprintln!(
+            "{} teardown hook `{}` of channel `{}` was skipped, since a hook it needs didn't succeed",
+            style("warning:").yellow().for_stderr(),
+            hook.hook,
+            hook.channel,
         );
     }
 
@@ -227,7 +230,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         }
     }
 
-    Ok(audit_report.passed() && !stop.is_stopped() && setup_report.exited_services.is_empty())
+    Ok(audit_report.passed() && !stop.is_stopped() && hook_report.exited_services.is_empty())
 }
 
 /// Reads a YAML file that must hold a mapping, naming the file in any error.
@@ -421,7 +424,7 @@ fn file_name(path: &Path) -> Result<String, Box<dyn Error>> {
         .to_string())
 }
 
-/// Replaces every channel with a `stdout` one that keeps only its `format`, so no setup runs, and drops the scenarios, which were written for the original channels.
+/// Replaces every channel with a `stdout` one that keeps only its `format`, so no hooks run, and drops the scenarios, which were written for the original channels.
 fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
     let mut spec = spec.clone();
     spec.scenarios.clear();

@@ -335,7 +335,7 @@ pub struct GeneratorType {
 }
 
 /// Where inputs go: a `transport` that delivers them, an optional `format` for them, and the commands
-/// rngo runs around an eval that sends inputs here (`services`, `before`, `ready`, `after`).
+/// rngo runs around an eval that sends inputs here (`hooks`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -346,20 +346,9 @@ pub struct Channel {
     /// How each input is rendered before the transport gets it: a `type` plus that type's own fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<Value>,
-    /// Long-running processes, by name, started before the `before` steps and stopped when the
-    /// eval ends.
+    /// Commands, services and checks rngo runs around an eval that sends inputs here, by name.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub services: IndexMap<String, Service>,
-    /// Commands run in order, each to completion, once the services are ready; one that exits
-    /// non-zero stops the eval.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub before: Vec<String>,
-    /// A check that must pass after the `before` steps, before any input is sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ready: Option<Ready>,
-    /// Commands run in order once the eval ends, however it ends.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub after: Vec<String>,
+    pub hooks: IndexMap<String, Hook>,
 }
 
 impl Channel {
@@ -368,19 +357,13 @@ impl Channel {
         Channel {
             transport,
             format: None,
-            services: IndexMap::new(),
-            before: vec![],
-            ready: None,
-            after: vec![],
+            hooks: IndexMap::new(),
         }
     }
 
-    /// Whether the channel has any of `services`, `before`, `ready` or `after`.
-    pub fn has_setup(&self) -> bool {
-        !self.services.is_empty()
-            || !self.before.is_empty()
-            || self.ready.is_some()
-            || !self.after.is_empty()
+    /// Whether the channel has any hooks.
+    pub fn has_hooks(&self) -> bool {
+        !self.hooks.is_empty()
     }
 }
 
@@ -421,16 +404,86 @@ impl Transport {
     }
 }
 
-/// A long-running process a channel starts before its first input.
+/// A command, service or check rngo runs around an eval, in one `phase`, once the hooks it
+/// `needs` have succeeded.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct Service {
-    /// The shell command that runs the service.
-    pub command: String,
-    /// The check that must pass before the service counts as started.
-    pub ready: Ready,
+pub struct Hook {
+    /// When the hook runs: `setup`, before the eval sends its first input (a failure stops the
+    /// eval), or `teardown`, once the eval ends, however it ends, before rngo stops the services
+    /// (a failure is a warning).
+    pub phase: Phase,
+    /// Hooks of the same channel that must succeed before this one starts. Hooks that don't
+    /// need each other may run at the same time. A teardown hook can need setup hooks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// What the hook does: `command`, `service` or `wait`.
+    pub run: Run,
+}
+
+impl Hook {
+    /// A hook in `phase` that runs `run` and needs nothing.
+    pub fn new(phase: Phase, run: Run) -> Self {
+        Hook {
+            phase,
+            needs: vec![],
+            run,
+        }
+    }
+}
+
+/// When a hook runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum Phase {
+    Setup,
+    Teardown,
+}
+
+/// What a hook does: a `type` plus that type's fields.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum Run {
+    /// Runs `command` to completion; it fails if the command exits non-zero.
+    Command {
+        /// The shell command to run.
+        command: String,
+    },
+    /// Starts a long-running `command` that stays up until the eval ends. The hook succeeds once
+    /// the command has started; a `wait` hook that needs it waits until it's ready. Setup only.
+    Service {
+        /// The shell command that runs the service.
+        command: String,
+    },
+    /// Retries a check until it passes or its `timeout` runs out.
+    Wait(Ready),
+}
+
+impl Run {
+    /// A `command` run.
+    pub fn command(command: impl Into<String>) -> Self {
+        Run::Command {
+            command: command.into(),
+        }
+    }
+
+    /// A `service` run.
+    pub fn service(command: impl Into<String>) -> Self {
+        Run::Service {
+            command: command.into(),
+        }
+    }
+
+    /// A `wait` run.
+    pub fn wait(ready: Ready) -> Self {
+        Run::Wait(ready)
+    }
 }
 
 /// A readiness check: exactly one of `http` and `command`.
@@ -604,13 +657,13 @@ mod tests {
 
     #[test]
     fn a_channel_needs_a_transport() {
-        let message = channel_errors(json!({ "before": ["true"] }));
+        let message = channel_errors(json!({ "format": { "type": "json" } }));
         assert!(message.contains("`channels.db`"), "{message}");
         assert!(message.contains("missing field `transport`"), "{message}");
     }
 
     #[test]
-    fn a_channel_rejects_transport_fields_and_setup_at_its_top_level() {
+    fn a_channel_rejects_transport_fields_and_old_setup_fields_at_its_top_level() {
         for (channel, field) in [
             (json!({ "type": "stdout" }), "type"),
             (
@@ -618,8 +671,28 @@ mod tests {
                 "command",
             ),
             (
-                json!({ "transport": { "type": "stdout" }, "setup": { "before": ["true"] } }),
+                json!({ "transport": { "type": "stdout" }, "before": ["true"] }),
+                "before",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "after": ["true"] }),
+                "after",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "ready": { "command": "true" } }),
+                "ready",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "services": {} }),
+                "services",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "setup": {} }),
                 "setup",
+            ),
+            (
+                json!({ "transport": { "type": "stdout" }, "teardown": {} }),
+                "teardown",
             ),
             (
                 json!({ "transport": { "type": "stdout" }, "scenarios": {} }),
@@ -632,6 +705,67 @@ mod tests {
                 "{message}"
             );
             assert!(message.contains("unknown field"), "{message}");
+        }
+    }
+
+    #[test]
+    fn hooks_parse_their_phase_needs_and_run() {
+        let spec = parse(json!({
+            "effects": {},
+            "channels": { "db": {
+                "transport": { "type": "stdout" },
+                "hooks": {
+                    "pg": { "phase": "setup", "run": { "type": "service", "command": "postgres" } },
+                    "pg-up": {
+                        "phase": "setup",
+                        "needs": ["pg"],
+                        "run": { "type": "wait", "command": "pg_isready", "timeout": "1m" }
+                    },
+                    "dump": { "phase": "teardown", "run": { "type": "command", "command": "dump" } }
+                }
+            } }
+        }))
+        .unwrap();
+        let hooks = &spec.channels["db"].hooks;
+        assert!(matches!(&hooks["pg"].run, Run::Service { command } if command == "postgres"));
+        assert_eq!(hooks["pg-up"].needs, ["pg"]);
+        assert!(
+            matches!(&hooks["pg-up"].run, Run::Wait(ready) if ready.command.as_deref() == Some("pg_isready") && ready.timeout.as_deref() == Some("1m"))
+        );
+        assert_eq!(hooks["dump"].phase, Phase::Teardown);
+    }
+
+    #[test]
+    fn a_hook_rejects_unknown_types_and_fields_and_needs_its_phase_and_run() {
+        for (hook, expected) in [
+            (
+                json!({ "phase": "setup", "run": { "type": "nope" } }),
+                "unknown variant `nope`",
+            ),
+            (
+                json!({ "phase": "setup", "run": { "type": "command", "command": "true", "ready": {} } }),
+                "unknown field `ready`",
+            ),
+            (
+                json!({ "phase": "setup", "after": [], "run": { "type": "command", "command": "true" } }),
+                "unknown field `after`",
+            ),
+            (
+                json!({ "phase": "before", "run": { "type": "command", "command": "true" } }),
+                "unknown variant `before`",
+            ),
+            (
+                json!({ "run": { "type": "command", "command": "true" } }),
+                "missing field `phase`",
+            ),
+            (json!({ "phase": "setup" }), "missing field `run`"),
+        ] {
+            let message = channel_errors(json!({
+                "transport": { "type": "stdout" },
+                "hooks": { "truncate": hook }
+            }));
+            assert!(message.contains("`channels.db.hooks.truncate"), "{message}");
+            assert!(message.contains(expected), "{message}");
         }
     }
 }
