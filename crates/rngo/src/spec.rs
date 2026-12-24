@@ -25,7 +25,7 @@ pub struct SpecBuilder {
 }
 
 impl SpecBuilder {
-    /// Merges the scenario `name` into the spec, which is then built with no `scenarios`.
+    /// Applies the scenario `name` to the spec, which is then built with no `scenarios`.
     pub fn scenario(mut self, name: impl Into<String>) -> Self {
         self.scenario = Some(name.into());
         self
@@ -34,6 +34,7 @@ impl SpecBuilder {
     /// Errors if the spec's `version` isn't supported, or if the spec isn't valid on its own and with each of its scenarios.
     pub fn build(self) -> Result<Spec, ParseErrors> {
         check_version(&self.value)?;
+        scenario::check_shape(&self.value)?;
         let spec = parse_strict(self.value)?;
         let errors: ParseErrors = spec
             .scenarios
@@ -124,7 +125,7 @@ pub fn json_schema(name: &str) -> Option<Value> {
             return Some(spec);
         }
         "scenario" => {
-            return Some(scenario::schema::scenario(
+            return Some(scenario::schema::file(
                 &schemars::schema_for!(Spec).to_value(),
             ));
         }
@@ -182,7 +183,7 @@ pub struct Spec {
     pub signals: IndexMap<String, Signal>,
     /// Named changes to the rest of the spec, applied by `rngo eval --scenario`.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub scenarios: IndexMap<String, Map<String, Value>>,
+    pub scenarios: IndexMap<String, Scenario>,
 }
 
 impl Spec {
@@ -195,19 +196,20 @@ impl Spec {
     }
 }
 
-/// Returns `spec` with its scenario `name` merged in and no `scenarios` left; errors if it doesn't define the scenario or isn't valid with it.
+/// Returns `spec` with its scenario `name` applied and no `scenarios` left; errors if it doesn't define the scenario or isn't valid with it.
 fn apply_scenario(spec: &Spec, name: &str) -> Result<Spec, ParseErrors> {
-    let Some(patch) = spec.scenarios.get(name) else {
+    let Some(scenario) = spec.scenarios.get(name) else {
         return Err(
             ParseError::invalid(format!("the spec defines no scenario \"{name}\""))
                 .at(["scenarios"])
                 .into(),
         );
     };
+    let Scenario::Merge { value: patch } = scenario;
     for key in ["version", "scenarios"] {
         if patch.contains_key(key) {
             return Err(ParseError::invalid(format!("a scenario can't set `{key}`"))
-                .at(["scenarios", name, key])
+                .at(["scenarios", name, "value", key])
                 .into());
         }
     }
@@ -220,7 +222,8 @@ fn apply_scenario(spec: &Spec, name: &str) -> Result<Spec, ParseErrors> {
         Err(error) => return Err(ParseError::invalid(error.to_string()).into()),
     };
     scenario::merge(&mut merged, patch);
-    let patched = parse_strict(merged.into()).map_err(|e| e.prefixed(&["scenarios", name]))?;
+    let patched =
+        parse_strict(merged.into()).map_err(|e| e.prefixed(&["scenarios", name, "value"]))?;
 
     let unused: ParseErrors = patched
         .prototypes
@@ -236,6 +239,7 @@ fn apply_scenario(spec: &Spec, name: &str) -> Result<Spec, ParseErrors> {
             ParseError::invalid("the scenario adds this prototype, but no effect uses it").at([
                 "scenarios",
                 name,
+                "value",
                 "prototypes",
                 key.as_str(),
             ])
@@ -245,6 +249,29 @@ fn apply_scenario(spec: &Spec, name: &str) -> Result<Spec, ParseErrors> {
         Ok(patched)
     } else {
         Err(unused)
+    }
+}
+
+/// A named change to the rest of the spec: a `type`, which says how it's applied, plus that type's
+/// own fields.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub enum Scenario {
+    /// Merges `value` into the spec.
+    Merge {
+        /// The changes, in the same shape as the spec. Objects merge key by key, `null` removes a
+        /// key, and any other value, including a list, replaces the spec's. An object given a
+        /// different `type` replaces the spec's whole object.
+        value: Map<String, Value>,
+    },
+}
+
+impl Scenario {
+    /// A `merge` scenario.
+    pub fn merge(value: Map<String, Value>) -> Self {
+        Scenario::Merge { value }
     }
 }
 

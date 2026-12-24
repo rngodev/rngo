@@ -1,4 +1,80 @@
+use crate::error::{ParseError, ParseErrors};
 use serde_json::{Map, Value};
+
+const TYPES: [&str; 1] = ["merge"];
+
+/// What a scenario's `value` can set: every field of the spec but `version` and `scenarios`.
+const SECTIONS: [&str; 9] = [
+    "key",
+    "seed",
+    "start",
+    "end",
+    "prototypes",
+    "effects",
+    "channels",
+    "generators",
+    "signals",
+];
+
+/// Checks that each scenario of the raw `spec` has a known `type` and that type's fields. The strict parse would too, but it stops at the first problem and can't say which types there are when `type` is missing.
+pub(super) fn check_shape(spec: &Value) -> Result<(), ParseErrors> {
+    let errors: ParseErrors = spec
+        .get("scenarios")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .flat_map(|(name, scenario)| {
+            shape_errors(scenario)
+                .into_iter()
+                .map(move |error| error.prefixed(&["scenarios", name]))
+        })
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
+    }
+}
+
+fn shape_errors(scenario: &Value) -> Vec<ParseError> {
+    let Some(scenario) = scenario.as_object() else {
+        return vec![ParseError::invalid(
+            "expected a map with a `type` and a `value`",
+        )];
+    };
+    let mut errors = vec![];
+    match scenario.get("type") {
+        None => errors.push(ParseError::invalid(format!(
+            "missing field `type`, expected {}",
+            known_types()
+        ))),
+        Some(Value::String(kind)) if TYPES.contains(&kind.as_str()) => {}
+        Some(kind) => {
+            let message = format!("unknown scenario type {kind}, expected {}", known_types());
+            return vec![ParseError::invalid(message).at(["type"])];
+        }
+    }
+    match scenario.get("value") {
+        None => errors.push(ParseError::invalid("missing field `value`")),
+        Some(Value::Object(_)) => {}
+        Some(_) => errors.push(ParseError::invalid("expected a map").at(["value"])),
+    }
+    for key in scenario.keys() {
+        let message = match key.as_str() {
+            "type" | "value" => continue,
+            section if SECTIONS.contains(&section) => {
+                format!("a scenario's changes go under `value`; move `{section}` there")
+            }
+            _ => format!("unknown field `{key}`, expected `type` or `value`"),
+        };
+        errors.push(ParseError::invalid(message).at([key.as_str()]));
+    }
+    errors
+}
+
+fn known_types() -> String {
+    TYPES.map(|kind| format!("`{kind}`")).join(" or ")
+}
 
 /// Merges `patch` into `base`: objects merge key by key, `null` removes a key and anything else replaces it. An object whose string `type` differs from the base's replaces it whole.
 pub(super) fn merge(base: &mut Map<String, Value>, patch: &Map<String, Value>) {
@@ -29,51 +105,63 @@ pub(super) mod schema {
     const PREFIX: &str = "Scenario";
     const REFS: &str = "#/$defs/";
 
-    /// The schema of a scenario file, derived from the spec's: every field is optional and can be `null`, and `version` and `scenarios` are left out.
-    pub(crate) fn scenario(spec: &Value) -> Value {
+    /// The definition of a `merge` scenario's `value`.
+    const VALUE: &str = "ScenarioValue";
+
+    /// The schema of a scenario file, taken from the spec's.
+    pub(crate) fn file(spec: &Value) -> Value {
+        let mut root = spec["$defs"][PREFIX].clone();
+        point_to_value(&mut root);
+        root["$schema"] = spec["$schema"].clone();
+        root["title"] = json!(PREFIX);
+        root["$defs"] = value_defs(spec).into();
+        root
+    }
+
+    /// Makes the scenarios in the spec's schema check their `value` rather than allow any object.
+    pub(crate) fn add_to(spec: &mut Value) {
+        let defs = value_defs(spec);
+        point_to_value(&mut spec["$defs"][PREFIX]);
+        if let Some(all) = spec["$defs"].as_object_mut() {
+            all.extend(defs);
+        }
+    }
+
+    fn point_to_value(scenario: &mut Value) {
+        for variant in scenario["oneOf"].as_array_mut().into_iter().flatten() {
+            let value = &mut variant["properties"]["value"];
+            *value = json!({
+                "description": value["description"],
+                "$ref": format!("{REFS}{VALUE}"),
+            });
+        }
+    }
+
+    /// The definition of `value` and those it refers to, derived from the spec's schema: every field is optional and can be `null`, and `version` and `scenarios` are left out.
+    fn value_defs(spec: &Value) -> Map<String, Value> {
         let mut root = spec.clone();
-        let defs = root
-            .as_object_mut()
-            .and_then(|root| root.remove("$defs"))
-            .unwrap_or_default();
+        let mut defs = Map::new();
+        if let Some(root) = root.as_object_mut() {
+            root.remove("$schema");
+            root.remove("title");
+            root.remove("description");
+            if let Some(Value::Object(found)) = root.remove("$defs") {
+                defs = found;
+            }
+        }
+        defs.remove(PREFIX);
         if let Some(properties) = root["properties"].as_object_mut() {
             properties.remove("version");
             properties.remove("scenarios");
         }
         relax(&mut root);
-        root["title"] = json!(PREFIX);
-        root["description"] = json!(
-            "Changes to the rest of the spec, applied by `rngo eval --scenario`. Objects merge key by key, `null` removes a key, and any other value, including a list, replaces the spec's. An object given a different `type` replaces the spec's whole object."
-        );
-        root["$defs"] = defs
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(name, def)| {
-                let mut def = def.clone();
+        defs.into_iter()
+            .map(|(name, mut def)| {
                 relax(&mut def);
                 (format!("{PREFIX}{name}"), def)
             })
-            .collect::<Map<_, _>>()
-            .into();
-        root
-    }
-
-    /// Makes the spec schema's `scenarios` hold scenarios rather than free-form objects.
-    pub(crate) fn add_to(spec: &mut Value) {
-        let mut scenario = scenario(spec);
-        let Some(root) = scenario.as_object_mut() else {
-            return;
-        };
-        root.remove("$schema");
-        root.remove("title");
-        let defs = root.remove("$defs").unwrap_or_default();
-        if let (Some(all), Value::Object(defs)) = (spec["$defs"].as_object_mut(), defs) {
-            all.extend(defs);
-            all.insert(PREFIX.into(), scenario);
-        }
-        spec["properties"]["scenarios"]["additionalProperties"] =
-            json!({ "$ref": format!("{REFS}{PREFIX}") });
+            .chain([(VALUE.into(), root)])
+            .collect()
     }
 
     fn relax(schema: &mut Value) {
@@ -231,5 +319,21 @@ mod tests {
             ),
             json!({ "properties": { "type": { "type": "number" }, "id": 1 } })
         );
+    }
+
+    #[cfg(feature = "schema")]
+    #[test]
+    fn sections_are_the_fields_a_value_can_set() {
+        let schema = crate::spec::json_schema("scenario").unwrap();
+        let mut fields: Vec<_> = schema["$defs"]["ScenarioValue"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        fields.sort();
+        let mut sections = SECTIONS.to_vec();
+        sections.sort();
+        assert_eq!(fields, sections);
     }
 }

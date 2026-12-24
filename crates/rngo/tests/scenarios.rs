@@ -32,8 +32,12 @@ fn spec(scenario: Value) -> Value {
     })
 }
 
-fn applied(scenario: Value) -> Spec {
-    Spec::builder(spec(scenario))
+fn merge(value: Value) -> Value {
+    json!({ "type": "merge", "value": value })
+}
+
+fn applied(value: Value) -> Spec {
+    Spec::builder(spec(merge(value)))
         .scenario("ci")
         .build()
         .unwrap()
@@ -125,7 +129,7 @@ fn a_scenario_can_add_a_channel_and_a_prototype_an_effect_uses() {
 
 #[test]
 fn without_a_scenario_the_spec_is_unchanged_and_keeps_its_scenarios() {
-    let spec = from_value(spec(json!({ "seed": 7 }))).unwrap();
+    let spec = from_value(spec(merge(json!({ "seed": 7 })))).unwrap();
 
     assert_eq!(spec.seed, Some(1));
     assert!(spec.scenarios.contains_key("ci"));
@@ -133,7 +137,7 @@ fn without_a_scenario_the_spec_is_unchanged_and_keeps_its_scenarios() {
 
 #[test]
 fn an_unknown_scenario_is_an_error_naming_it() {
-    let error = Spec::builder(spec(json!({})))
+    let error = Spec::builder(spec(merge(json!({}))))
         .scenario("nope")
         .build()
         .unwrap_err()
@@ -143,38 +147,46 @@ fn an_unknown_scenario_is_an_error_naming_it() {
 }
 
 #[test]
-fn mistakes_in_a_scenario_are_reported_at_their_path() {
-    for (scenario, path, message) in [
-        (json!({ "sede": 1 }), "scenarios.ci.sede", "unknown field"),
+fn mistakes_in_a_scenarios_value_are_reported_at_their_path() {
+    for (value, path, message) in [
+        (
+            json!({ "sede": 1 }),
+            "scenarios.ci.value.sede",
+            "unknown field",
+        ),
         (
             json!({ "effects": { "ping": { "limt": 1 } } }),
-            "scenarios.ci.effects.ping.limt",
+            "scenarios.ci.value.effects.ping.limt",
             "unknown field",
         ),
         (
             json!({ "effects": { "pnig": { "limit": 1 } } }),
-            "scenarios.ci.effects.pnig",
+            "scenarios.ci.value.effects.pnig",
             "missing field `generator`",
         ),
         (
             json!({ "channels": { "db": { "transport": null } } }),
-            "scenarios.ci.channels.db",
+            "scenarios.ci.value.channels.db",
             "missing field `transport`",
         ),
         (
             json!({ "prototypes": { "pp": { "limit": 1 } } }),
-            "scenarios.ci.prototypes.pp",
+            "scenarios.ci.value.prototypes.pp",
             "no effect uses it",
         ),
-        (json!({ "version": 1 }), "scenarios.ci.version", "can't set"),
         (
-            json!({ "scenarios": {} }),
-            "scenarios.ci.scenarios",
+            json!({ "version": 1 }),
+            "scenarios.ci.value.version",
             "can't set",
         ),
-        (json!([1]), "scenarios.ci", "expected a map"),
+        (
+            json!({ "scenarios": {} }),
+            "scenarios.ci.value.scenarios",
+            "can't set",
+        ),
+        (json!([1]), "scenarios.ci.value", "expected a map"),
     ] {
-        let error = error(scenario);
+        let error = error(merge(value));
         assert!(error.contains(&format!("`{path}`")), "{error}");
         assert!(error.contains(message), "{error}");
     }
@@ -182,9 +194,94 @@ fn mistakes_in_a_scenario_are_reported_at_their_path() {
 
 #[test]
 fn every_broken_scenario_is_reported() {
-    let mut value = spec(json!({ "sede": 1 }));
-    value["scenarios"]["local"] = json!({ "strat": "now" });
+    let mut value = spec(merge(json!({ "sede": 1 })));
+    value["scenarios"]["local"] = merge(json!({ "strat": "now" }));
     let errors = from_value(value).unwrap_err();
 
     assert_eq!(errors.len(), 2, "{errors}");
+}
+
+#[test]
+fn an_empty_value_changes_nothing() {
+    let mut expected = spec(json!({}));
+    expected.as_object_mut().unwrap().remove("scenarios");
+    let expected = from_value(expected).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(applied(json!({}))).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+}
+
+#[test]
+fn a_misshapen_scenario_is_an_error_even_when_it_is_not_selected() {
+    for (scenario, expected) in [
+        (
+            json!({ "value": {} }),
+            vec![("scenarios.ci", "missing field `type`, expected `merge`")],
+        ),
+        (
+            json!({ "type": "replace", "value": {} }),
+            vec![(
+                "scenarios.ci.type",
+                "unknown scenario type \"replace\", expected `merge`",
+            )],
+        ),
+        (
+            json!({ "type": null, "value": {} }),
+            vec![(
+                "scenarios.ci.type",
+                "unknown scenario type null, expected `merge`",
+            )],
+        ),
+        (
+            json!({ "type": "merge" }),
+            vec![("scenarios.ci", "missing field `value`")],
+        ),
+        (
+            json!({ "type": "merge", "value": null }),
+            vec![("scenarios.ci.value", "expected a map")],
+        ),
+        (
+            json!({ "type": "merge", "value": {}, "vlaue": {} }),
+            vec![(
+                "scenarios.ci.vlaue",
+                "unknown field `vlaue`, expected `type` or `value`",
+            )],
+        ),
+        (
+            json!({ "seed": 7 }),
+            vec![
+                ("scenarios.ci", "missing field `type`, expected `merge`"),
+                ("scenarios.ci", "missing field `value`"),
+                (
+                    "scenarios.ci.seed",
+                    "a scenario's changes go under `value`; move `seed` there",
+                ),
+            ],
+        ),
+        (
+            json!([1]),
+            vec![("scenarios.ci", "expected a map with a `type` and a `value`")],
+        ),
+    ] {
+        let errors = from_value(spec(scenario)).unwrap_err();
+        let found: Vec<_> = errors
+            .iter()
+            .map(|error| (error.path().join("."), error.message()))
+            .collect();
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(path, message)| (path.to_string(), message.to_string()))
+            .collect();
+        assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn every_misshapen_scenario_is_reported() {
+    let mut value = spec(json!({ "type": "nope", "value": {} }));
+    value["scenarios"]["local"] = json!({ "type": "merge" });
+
+    assert_eq!(from_value(value).unwrap_err().len(), 2);
 }

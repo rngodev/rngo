@@ -31,11 +31,12 @@ fn committed_schemas_are_up_to_date() {
 }
 
 #[test]
-fn scenario_fields_are_optional_and_nullable() {
+fn scenario_value_fields_are_optional_and_nullable() {
     let schema = json_schema("scenario").unwrap();
-    let properties = schema["properties"].as_object().unwrap();
+    let value = &schema["$defs"]["ScenarioValue"];
+    let properties = value["properties"].as_object().unwrap();
     assert!(!properties.contains_key("version") && !properties.contains_key("scenarios"));
-    assert!(schema.get("required").is_none());
+    assert!(value.get("required").is_none());
     assert_eq!(
         properties["effects"]["additionalProperties"],
         json!({ "anyOf": [{ "$ref": "#/$defs/ScenarioEffect" }, { "type": "null" }] })
@@ -49,6 +50,27 @@ fn scenario_fields_are_optional_and_nullable() {
         json!(["object", "null"])
     );
     assert_eq!(channel["additionalProperties"], json!(false));
+}
+
+#[test]
+fn a_scenario_needs_a_type_and_a_value() {
+    let file = json_schema("scenario").unwrap();
+    let spec = json_schema("spec").unwrap();
+    assert_eq!(
+        spec["properties"]["scenarios"]["additionalProperties"],
+        json!({ "$ref": "#/$defs/Scenario" })
+    );
+    assert!(spec["$defs"].get("ScenarioScenario").is_none());
+    for scenario in [&file, &spec["$defs"]["Scenario"]] {
+        let merge = &scenario["oneOf"][0];
+        assert_eq!(merge["required"], json!(["type", "value"]));
+        assert_eq!(merge["additionalProperties"], json!(false));
+        assert_eq!(merge["properties"]["type"]["const"], "merge");
+        assert_eq!(
+            merge["properties"]["value"]["$ref"],
+            "#/$defs/ScenarioValue"
+        );
+    }
 }
 
 #[test]

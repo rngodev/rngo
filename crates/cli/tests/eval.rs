@@ -1577,7 +1577,10 @@ fn write_prototype_fixture(base: &Path) {
                 }
             },
             "scenarios": {
-                "later": { "prototypes": { "late": { "start": "2024-01-09" } } }
+                "later": {
+                    "type": "merge",
+                    "value": { "prototypes": { "late": { "start": "2024-01-09" } } }
+                }
             }
         }),
     );
@@ -2287,10 +2290,13 @@ fn a_scenario_can_clear_a_channels_setup() {
     assert!(!trace.exists());
 }
 
-fn write_scenario(base: &Path, name: &str, scenario: serde_json::Value) {
+fn write_scenario(base: &Path, name: &str, value: serde_json::Value) {
     let dir = base.join(".rngo/scenarios");
     fs::create_dir_all(&dir).unwrap();
-    write_yaml(dir.join(format!("{name}.yml")), &scenario);
+    write_yaml(
+        dir.join(format!("{name}.yml")),
+        &json!({ "type": "merge", "value": value }),
+    );
 }
 
 #[test]
@@ -2338,7 +2344,35 @@ fn a_scenario_with_an_unknown_field_fails_even_when_it_is_not_selected() {
     .unwrap_err()
     .to_string();
 
-    assert!(error.contains("scenarios.ci.effects.ping.limt"), "{error}");
+    assert!(
+        error.contains("scenarios.ci.value.effects.ping.limt"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_scenario_file_with_no_type_says_where_its_changes_go() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+    fs::create_dir_all(base.join(".rngo/scenarios")).unwrap();
+    write_yaml(
+        base.join(".rngo/scenarios/ci.yml"),
+        &json!({ "prototypes": { "late": { "limit": 1 } } }),
+    );
+
+    let error = eval(
+        Some(base),
+        EvalOptions {
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+
+    assert!(error.contains("missing field `type`"), "{error}");
+    assert!(error.contains("move `prototypes` there"), "{error}");
 }
 
 #[test]
