@@ -4,6 +4,8 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+## 0.43.0 - 2026-12-24
+
 ### Added
 
 - **Channel hooks.** A channel can declare named `hooks` that `rngo eval` runs around an eval that sends it inputs, so a project needs no wrapper script to prepare its target:
