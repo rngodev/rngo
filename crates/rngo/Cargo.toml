@@ -30,7 +30,6 @@ multi_try = "0.3.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 handlebars = "6"
 schemars = { version = "1", optional = true, features = ["indexmap2"] }
-ureq = "3.3.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

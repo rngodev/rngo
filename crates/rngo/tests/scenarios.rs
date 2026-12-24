@@ -33,9 +33,9 @@ fn spec(scenario: Value) -> Value {
 }
 
 fn applied(scenario: Value) -> Spec {
-    from_value(spec(scenario))
-        .unwrap()
-        .with_scenario("ci")
+    Spec::builder(spec(scenario))
+        .scenario("ci")
+        .build()
         .unwrap()
 }
 
@@ -124,9 +124,8 @@ fn a_scenario_can_add_a_channel_and_a_prototype_an_effect_uses() {
 }
 
 #[test]
-fn the_original_spec_is_unchanged_and_keeps_its_scenarios() {
+fn without_a_scenario_the_spec_is_unchanged_and_keeps_its_scenarios() {
     let spec = from_value(spec(json!({ "seed": 7 }))).unwrap();
-    spec.with_scenario("ci").unwrap();
 
     assert_eq!(spec.seed, Some(1));
     assert!(spec.scenarios.contains_key("ci"));
@@ -134,9 +133,9 @@ fn the_original_spec_is_unchanged_and_keeps_its_scenarios() {
 
 #[test]
 fn an_unknown_scenario_is_an_error_naming_it() {
-    let error = from_value(spec(json!({})))
-        .unwrap()
-        .with_scenario("nope")
+    let error = Spec::builder(spec(json!({})))
+        .scenario("nope")
+        .build()
         .unwrap_err()
         .to_string();
 

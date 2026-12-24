@@ -2,8 +2,10 @@
   "$defs": {
     "Generator": {
       "additionalProperties": true,
+      "description": "How a value is generated: a `type` plus that type's own fields.",
       "properties": {
         "type": {
+          "description": "The generator type: a built-in one, or a custom one from the spec's `generators`.",
           "type": [
             "string",
             "null"
@@ -15,9 +17,11 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "description": "A custom generator type, which generators name as their `type`.",
   "properties": {
     "generator": {
-      "$ref": "#/$defs/Generator"
+      "$ref": "#/$defs/Generator",
+      "description": "The generator to run wherever the type is used."
     }
   },
   "required": [

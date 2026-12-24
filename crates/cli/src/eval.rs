@@ -40,10 +40,11 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
     } = options;
 
     let Source {
-        spec,
+        value,
         rngo_dir,
         base,
     } = resolve_source(path)?;
+    let spec = spec::from_value(value.clone())?;
 
     let _ = dotenvy::from_path(base.join(".env"));
 
@@ -51,7 +52,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
 
     let scenario_spec = scenario
         .as_deref()
-        .map(|name| spec.with_scenario(name))
+        .map(|name| spec::Spec::builder(value).scenario(name).build())
         .transpose()?;
     let in_scenario = |error: Box<dyn Error>| -> Box<dyn Error> {
         match &scenario {
@@ -244,14 +245,10 @@ fn read_yaml(path: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
     Ok(value)
 }
 
-fn load_spec_file(path: &Path) -> Result<spec::Spec, Box<dyn Error>> {
-    let value: serde_json::Value = read_yaml(path)?;
-    Ok(spec::from_value(value)?)
-}
-
 /// Where an eval's spec comes from, and the directory its `.env` and `evals/` belong to.
 struct Source {
-    spec: spec::Spec,
+    /// The spec as JSON, not yet checked.
+    value: serde_json::Value,
     rngo_dir: PathBuf,
     base: PathBuf,
 }
@@ -262,14 +259,14 @@ fn resolve_source(path: Option<&Path>) -> Result<Source, Box<dyn Error>> {
     let Some(path) = path else {
         let rngo_dir = PathBuf::from(".rngo");
         return Ok(Source {
-            spec: load_spec(&rngo_dir)?,
+            value: load_spec(&rngo_dir)?,
             rngo_dir,
             base: PathBuf::from("."),
         });
     };
     if path.is_file() {
         return Ok(Source {
-            spec: load_spec_file(path)?,
+            value: read_yaml(path)?,
             rngo_dir: PathBuf::from(".rngo"),
             base: PathBuf::from("."),
         });
@@ -291,14 +288,14 @@ fn resolve_source(path: Option<&Path>) -> Result<Source, Box<dyn Error>> {
         _ => PathBuf::from("."),
     };
     Ok(Source {
-        spec: load_spec(&rngo_dir)?,
+        value: load_spec(&rngo_dir)?,
         rngo_dir,
         base,
     })
 }
 
-/// Builds a spec from `spec.yml` in `rngo_dir`, merged with each section's per-file `*.yml`, keyed by file stem; an effect file in a subdirectory of `effects` defaults to the prototype named after it.
-fn load_spec(rngo_dir: &Path) -> Result<spec::Spec, Box<dyn Error>> {
+/// Reads a spec from `spec.yml` in `rngo_dir`, merged with each section's per-file `*.yml`, keyed by file stem; an effect file in a subdirectory of `effects` defaults to the prototype named after it.
+fn load_spec(rngo_dir: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
     let spec_path = rngo_dir.join("spec.yml");
 
     let mut spec: serde_json::Value = if spec_path.exists() {
@@ -311,7 +308,7 @@ fn load_spec(rngo_dir: &Path) -> Result<spec::Spec, Box<dyn Error>> {
         merge_section(&mut spec, rngo_dir, section)?;
     }
 
-    Ok(spec::from_value(spec)?)
+    Ok(spec)
 }
 
 fn merge_section(

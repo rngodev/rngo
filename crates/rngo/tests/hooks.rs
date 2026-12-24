@@ -3,8 +3,6 @@
 use rngo::hooks::{Hook, Hooks, Run};
 use rngo::{Dialect, LogError, LogWriter, Metadata, Output, ProxyBuilder, StopHandle, spec};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -109,6 +107,14 @@ fn spec_with(used: Value, unused: Value) -> spec::Spec {
         "channels": { "used": used_channel, "unused": unused_channel }
     }))
     .unwrap()
+}
+
+/// `spec` with its scenario `ci` applied.
+fn with_ci(spec: &spec::Spec) -> spec::Spec {
+    spec::Spec::builder(serde_json::to_value(spec).unwrap())
+        .scenario("ci")
+        .build()
+        .unwrap()
 }
 
 /// The error `result` must hold.
@@ -367,7 +373,7 @@ fn a_wait_that_never_passes_times_out() {
         json!({ "hooks": { "ready": setup(json!({
             "type": "wait",
             "command": "echo 'not yet' >&2; false",
-            "timeout": "500ms"
+            "timeout": 1
         })) } }),
         json!({}),
     );
@@ -378,10 +384,49 @@ fn a_wait_that_never_passes_times_out() {
 
     assert!(started.elapsed() < Duration::from_secs(5));
     assert!(
-        error.contains("hook `ready` didn't pass within 0.5s"),
+        error.contains("hook `ready` didn't pass within 1s"),
         "{error}"
     );
     assert!(error.contains("not yet"), "{error}");
+}
+
+#[test]
+fn a_wait_check_that_hangs_is_killed_at_the_timeout() {
+    let spec = spec_with(
+        json!({ "hooks": { "ready": setup(json!({
+            "type": "wait",
+            "command": "echo 'connecting' >&2; sleep 30",
+            "timeout": 1
+        })) } }),
+        json!({}),
+    );
+    let log = Arc::new(Recording::default());
+
+    let started = Instant::now();
+    let error = error_of(proxy_builder(&spec, &log).build());
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(error.contains("didn't pass within 1s"), "{error}");
+    assert!(error.contains("was still running"), "{error}");
+    assert!(error.contains("connecting"), "{error}");
+}
+
+#[test]
+fn a_failing_hook_kills_a_wait_check_that_hangs() {
+    let spec = spec_with(
+        json!({ "hooks": {
+            "broken": setup(command("exit 3")),
+            "ready": setup(wait_for("sleep 30")),
+        } }),
+        json!({}),
+    );
+    let log = Arc::new(Recording::default());
+
+    let started = Instant::now();
+    let error = error_of(proxy_builder(&spec, &log).build());
+
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(error.contains("broken"), "{error}");
 }
 
 #[test]
@@ -390,7 +435,7 @@ fn a_service_that_exits_during_setup_fails_it_at_once() {
         json!({ "hooks": {
             "server": setup(service("echo 'port taken' >&2; exit 1")),
             "server-up": needing(
-                setup(json!({ "type": "wait", "command": "false", "timeout": "1m" })),
+                setup(json!({ "type": "wait", "command": "false", "timeout": 60 })),
                 &["server"]
             ),
         } }),
@@ -525,7 +570,7 @@ fn dropping_a_proxy_without_finishing_still_tears_down() {
 fn stopping_during_a_wait_fails_setup_promptly() {
     let spec = spec_with(
         json!({ "hooks": {
-            "ready": setup(json!({ "type": "wait", "command": "false", "timeout": "1m" }))
+            "ready": setup(json!({ "type": "wait", "command": "false", "timeout": 60 }))
         } }),
         json!({}),
     );
@@ -542,52 +587,6 @@ fn stopping_during_a_wait_fails_setup_promptly() {
 
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(error.contains("stopped"), "{error}");
-}
-
-#[test]
-fn an_http_wait_reads_the_url_from_the_environment() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        let mut answered = 0;
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            let mut buffer = [0; 1024];
-            let _ = stream.read(&mut buffer);
-            answered += 1;
-            let status = if answered == 1 {
-                "503 Service Unavailable"
-            } else {
-                "200 OK"
-            };
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-            );
-        }
-    });
-    // SAFETY: no other test reads or writes this variable.
-    unsafe {
-        std::env::set_var(
-            "RNGO_HOOKS_TEST_BASE_URL",
-            format!("http://127.0.0.1:{port}"),
-        )
-    };
-    let spec = spec_with(
-        json!({ "hooks": { "health": setup(json!({
-            "type": "wait",
-            "http": "${RNGO_HOOKS_TEST_BASE_URL}/api/health",
-            "timeout": "10s"
-        })) } }),
-        json!({}),
-    );
-    let log = Arc::new(Recording::default());
-
-    proxy_builder(&spec, &log)
-        .build()
-        .unwrap()
-        .finish()
-        .unwrap();
 }
 
 #[test]
@@ -618,7 +617,7 @@ fn a_scenario_removes_replaces_or_clears_hooks() {
             .insert("ci".into(), patch.as_object().unwrap().clone());
         let log = Arc::new(Recording::default());
 
-        let spec = spec.with_scenario("ci").unwrap();
+        let spec = with_ci(&spec);
         proxy_builder(&spec, &log)
             .build()
             .unwrap()
@@ -644,7 +643,7 @@ fn removing_a_hook_another_needs_is_an_error() {
     spec.scenarios
         .insert("ci".into(), patch.as_object().unwrap().clone());
 
-    let spec = spec.with_scenario("ci").unwrap();
+    let spec = with_ci(&spec);
     let errors = error_of(Dialect::primitive().parse_proxy(&spec));
 
     assert!(
@@ -661,8 +660,6 @@ fn removing_a_hook_another_needs_is_an_error() {
 fn malformed_hooks_are_parse_errors_at_their_paths() {
     let spec = spec_with(
         json!({ "hooks": {
-            "both": setup(json!({ "type": "wait", "http": "http://x", "command": "true" })),
-            "soon": setup(json!({ "type": "wait", "command": "true", "timeout": "soon" })),
             "server": teardown(service("true")),
             "lost": needing(setup(command("true")), &["nowhere"]),
             "a": needing(setup(command("true")), &["b"]),
@@ -676,14 +673,6 @@ fn malformed_hooks_are_parse_errors_at_their_paths() {
     let errors = error_of(Dialect::primitive().parse_proxy(&spec));
 
     for (path, message) in [
-        (
-            "channels.used.hooks.both.run",
-            "set exactly one of `http` and `command`",
-        ),
-        (
-            "channels.used.hooks.soon.run.timeout",
-            "isn't a positive duration",
-        ),
         (
             "channels.used.hooks.server.run.type",
             "is a `service`, which teardown hooks can't be",

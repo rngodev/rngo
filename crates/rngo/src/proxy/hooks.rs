@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(30);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(250);
-const READY_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+const CHECK_POLL_INTERVAL: Duration = Duration::from_millis(5);
 const SERVICE_STOP_GRACE: Duration = Duration::from_secs(5);
 const SERVICE_KILL_WAIT: Duration = Duration::from_secs(2);
 
@@ -123,33 +123,18 @@ impl Run {
     }
 }
 
-/// A readiness check, retried until it passes or its timeout (30 seconds by default) runs out.
+/// A command retried until it exits zero or its timeout (30 seconds by default) runs out.
 #[derive(Clone, Debug)]
 pub struct Ready {
-    check: Check,
+    command: String,
     timeout: Duration,
 }
 
-#[derive(Clone, Debug)]
-enum Check {
-    Http(String),
-    Command(String),
-}
-
 impl Ready {
-    /// Passes once a GET of `url` answers with a 2xx status. `$VAR` and `${VAR}` in it are read
-    /// from the environment when the check runs.
-    pub fn http(url: impl Into<String>) -> Self {
-        Ready {
-            check: Check::Http(url.into()),
-            timeout: DEFAULT_READY_TIMEOUT,
-        }
-    }
-
     /// Passes once the shell command `command` exits zero.
-    pub fn command(command: impl Into<String>) -> Self {
+    pub fn new(command: impl Into<String>) -> Self {
         Ready {
-            check: Check::Command(command.into()),
+            command: command.into(),
             timeout: DEFAULT_READY_TIMEOUT,
         }
     }
@@ -210,16 +195,13 @@ pub(crate) fn parse(channel: &spec::Channel) -> Result<Hooks, ParseErrors> {
         let run = match &hook.run {
             spec::Run::Command { command } => Run::command(command),
             spec::Run::Service { command } => Run::service(command),
-            spec::Run::Wait(ready) => match parse_wait(ready) {
-                Ok(ready) => Run::wait(ready),
-                Err(e) => {
-                    errors.extend(
-                        e.into_iter()
-                            .map(|e| e.prefixed(&["hooks", name.as_str(), "run"])),
-                    );
-                    continue;
+            spec::Run::Wait(ready) => {
+                let mut parsed = Ready::new(&ready.command);
+                if let Some(timeout) = ready.timeout {
+                    parsed = parsed.timeout(Duration::from_secs(timeout.get().into()));
                 }
-            },
+                Run::wait(parsed)
+            }
         };
         let phase = match hook.phase {
             spec::Phase::Setup => Phase::Setup,
@@ -245,31 +227,6 @@ pub(crate) fn parse(channel: &spec::Channel) -> Result<Hooks, ParseErrors> {
     } else {
         Err(errors.into())
     }
-}
-
-fn parse_wait(ready: &spec::Ready) -> Result<Ready, ParseErrors> {
-    let mut parsed = match (&ready.http, &ready.command) {
-        (Some(url), None) => Ready::http(url),
-        (None, Some(command)) => Ready::command(command),
-        _ => {
-            return Err(ParseError::invalid("set exactly one of `http` and `command`").into());
-        }
-    };
-    if let Some(timeout) = &ready.timeout {
-        let duration = timeout
-            .parse::<jiff::SignedDuration>()
-            .ok()
-            .filter(|d| d.is_positive())
-            .and_then(|d| Duration::try_from(d).ok())
-            .ok_or_else(|| {
-                ParseError::invalid(format!(
-                    "`{timeout}` isn't a positive duration, such as `30s` or `2m`"
-                ))
-                .at(["timeout"])
-            })?;
-        parsed = parsed.timeout(duration);
-    }
-    Ok(parsed)
 }
 
 /// A rule a hook breaks: the hook, the field under it, and why.
@@ -790,7 +747,7 @@ fn run_hook(
         }
         RunKind::Wait(ready) => {
             let started_at = Timestamp::now();
-            let result = wait(ready, cancel);
+            let result = wait(&context.stop, ready, cancel);
             let _ = context.tx.send(LogRow::Metadata(
                 Metadata::new("hook").segment(channel).data(json!({
                     "channel": channel,
@@ -858,11 +815,11 @@ fn run_command(
 }
 
 /// Retries `ready` until it passes, its timeout runs out, or `cancel` is set; the error says
-/// which, with the last failure.
-fn wait(ready: &Ready, cancel: &AtomicBool) -> Result<(), String> {
+/// which, with the last failure. A check still running at that point is killed.
+fn wait(stop: &StopHandle, ready: &Ready, cancel: &AtomicBool) -> Result<(), String> {
     let deadline = Instant::now() + ready.timeout;
     loop {
-        let failure = match check(&ready.check) {
+        let failure = match check(stop, &ready.command, deadline, cancel) {
             Ok(()) => return Ok(()),
             Err(Failure::Fatal(message)) => return Err(message),
             Err(Failure::NotYet(message)) => message,
@@ -988,82 +945,68 @@ impl ServiceState {
 }
 
 enum Failure {
-    /// Retrying can't help, e.g. a variable in the URL isn't set.
+    /// Retrying can't help: the command couldn't be started, or the wait was cancelled.
     Fatal(String),
     NotYet(String),
 }
 
-fn check(check: &Check) -> Result<(), Failure> {
-    match check {
-        Check::Http(url) => {
-            let url = expand_env(url).map_err(Failure::Fatal)?;
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .timeout_global(Some(READY_REQUEST_TIMEOUT))
-                .http_status_as_error(false)
-                .build()
-                .into();
-            match agent.get(&url).call() {
-                Ok(response) if response.status().is_success() => Ok(()),
-                Ok(response) => Err(Failure::NotYet(format!(
-                    "{url} answered {}",
-                    response.status()
-                ))),
-                Err(error) => Err(Failure::NotYet(format!("{url}: {error}"))),
-            }
-        }
-        Check::Command(command) => {
-            let output = shell(command)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .output()
-                .map_err(|e| Failure::Fatal(format!("`{command}` failed to start: {e}")))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                Err(Failure::NotYet(with_tail(
-                    format!("`{command}` exited with {}", output.status),
-                    stderr.trim(),
-                )))
-            }
-        }
-    }
-}
+/// Runs `command` once, killing it at `deadline` or once `cancel` is set; it passes if it exits zero.
+fn check(
+    stop: &StopHandle,
+    command: &str,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<(), Failure> {
+    let failed_to_run = |e| Failure::Fatal(format!("`{command}` failed to run: {e}"));
+    let mut child = shell(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed_to_run)?;
+    let pid = child.id();
+    stop.track(pid);
+    let tail = StderrTail::default();
+    let mut readers: Vec<_> = child
+        .stderr
+        .take()
+        .map(|stderr| {
+            let tail = tail.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    tail.push(&line);
+                }
+            })
+        })
+        .into_iter()
+        .collect();
 
-/// Replaces `$NAME` and `${NAME}` with environment variables; an unset one is an error.
-pub(crate) fn expand_env(text: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('$') {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 1..];
-        let (name, consumed) = if let Some(braced) = after.strip_prefix('{') {
-            match braced.find('}') {
-                Some(end) => (&braced[..end], end + 2),
-                None => return Err(format!("unclosed `${{` in `{text}`")),
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline => {
+                kill_tree(pid, true);
+                break child.wait().map(|_| None);
             }
-        } else {
-            let end = after
-                .char_indices()
-                .find(|&(i, c)| {
-                    !(c == '_' || c.is_ascii_alphabetic() || (i > 0 && c.is_ascii_digit()))
-                })
-                .map_or(after.len(), |(i, _)| i);
-            (&after[..end], end)
-        };
-        if name.is_empty() {
-            out.push('$');
-            rest = after;
-            continue;
+            Ok(None) => thread::sleep(CHECK_POLL_INTERVAL),
+            Err(error) => break Err(error),
         }
-        let value =
-            std::env::var(name).map_err(|_| format!("environment variable `{name}` is not set"))?;
-        out.push_str(&value);
-        rest = &after[consumed..];
+    };
+    stop.untrack(pid);
+    join_readers(&mut readers);
+
+    match status.map_err(failed_to_run)? {
+        Some(status) if status.success() => Ok(()),
+        Some(status) => Err(Failure::NotYet(with_tail(
+            format!("`{command}` exited with {status}"),
+            &tail.text(),
+        ))),
+        None if cancel.load(Ordering::Relaxed) => Err(Failure::Fatal("was stopped".into())),
+        None => Err(Failure::NotYet(with_tail(
+            format!("`{command}` was still running"),
+            &tail.text(),
+        ))),
     }
-    out.push_str(rest);
-    Ok(out)
 }
 
 fn spawn(command: &str) -> std::io::Result<Child> {
@@ -1162,31 +1105,5 @@ pub(crate) fn kill_tree(pid: u32, force: bool) {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expand_env_replaces_plain_and_braced_variables() {
-        // SAFETY: tests that read these names don't run concurrently with other writers.
-        unsafe {
-            std::env::set_var("RNGO_SETUP_TEST_HOST", "localhost");
-            std::env::set_var("RNGO_SETUP_TEST_PORT", "8080");
-        }
-        assert_eq!(
-            expand_env("http://$RNGO_SETUP_TEST_HOST:${RNGO_SETUP_TEST_PORT}/health").unwrap(),
-            "http://localhost:8080/health"
-        );
-        assert_eq!(expand_env("cost: $5 and $").unwrap(), "cost: $5 and $");
-    }
-
-    #[test]
-    fn expand_env_rejects_unset_variables() {
-        let error = expand_env("${RNGO_SETUP_TEST_UNSET}/health").unwrap_err();
-        assert!(error.contains("RNGO_SETUP_TEST_UNSET"), "{error}");
-        assert!(expand_env("${OPEN").is_err());
     }
 }

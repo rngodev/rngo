@@ -8,5 +8,5 @@ hooks:
     phase: setup
     run:
       type: wait
-      http: ${API_BASE_URL}/authors
-      timeout: 60s
+      command: curl -fsS $API_BASE_URL/authors
+      timeout: 60

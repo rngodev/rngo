@@ -2175,14 +2175,14 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
         json!({ "hooks": {
             "server": hook("setup", json!({
                 "type": "service",
-                "command": format!("touch {}; sleep 0.3; exit 3", ready.display())
+                "command": format!("touch {}; sleep 1; exit 3", ready.display())
             })),
             "server-up": {
                 "phase": "setup",
                 "needs": ["server"],
                 "run": { "type": "wait", "command": format!("test -f {}", ready.display()) }
             },
-            "linger": hook("teardown", command("sleep 0.6"))
+            "linger": hook("teardown", command("sleep 1.5"))
         } }),
     );
 
@@ -2242,7 +2242,7 @@ fn dry_run_reports_malformed_setup_without_running_any() {
         base,
         json!({ "hooks": {
             "truncate": hook("setup", command(echo_to("before", &trace))),
-            "health": hook("setup", json!({ "type": "wait", "timeout": "30s" }))
+            "health": hook("setup", json!({ "type": "wait", "timeout": 30 }))
         } }),
     );
 
