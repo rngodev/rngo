@@ -257,7 +257,10 @@ fn a_prototype_or_scenario_window_and_limit_are_spread() {
             }
         },
         "scenarios": {
-            "later": { "prototypes": { "year": { "start": "2026-01-01", "end": "2027-01-01" } } }
+            "later": {
+                "type": "merge",
+                "value": { "prototypes": { "year": { "start": "2026-01-01", "end": "2027-01-01" } } }
+            }
         },
         "effects": {
             "ping": { "prototype": "year", "generator": { "type": "constant", "value": 1 } }

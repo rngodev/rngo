@@ -613,8 +613,10 @@ fn a_scenario_removes_replaces_or_clears_hooks() {
             json!({}),
         );
         let patch = json!({ "channels": { "used": { "hooks": scenario } } });
-        spec.scenarios
-            .insert("ci".into(), patch.as_object().unwrap().clone());
+        spec.scenarios.insert(
+            "ci".into(),
+            spec::Scenario::merge(patch.as_object().unwrap().clone()),
+        );
         let log = Arc::new(Recording::default());
 
         let spec = with_ci(&spec);
@@ -640,8 +642,10 @@ fn removing_a_hook_another_needs_is_an_error() {
         json!({}),
     );
     let patch = json!({ "channels": { "used": { "hooks": { "truncate": null } } } });
-    spec.scenarios
-        .insert("ci".into(), patch.as_object().unwrap().clone());
+    spec.scenarios.insert(
+        "ci".into(),
+        spec::Scenario::merge(patch.as_object().unwrap().clone()),
+    );
 
     let spec = with_ci(&spec);
     let errors = error_of(Dialect::primitive().parse_proxy(&spec));

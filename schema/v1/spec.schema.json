@@ -260,126 +260,28 @@
       ]
     },
     "Scenario": {
-      "additionalProperties": false,
-      "description": "Changes to the rest of the spec, applied by `rngo eval --scenario`. Objects merge key by key, `null` removes a key, and any other value, including a list, replaces the spec's. An object given a different `type` replaces the spec's whole object.",
-      "properties": {
-        "channels": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ScenarioChannel"
-              },
-              {
-                "type": "null"
-              }
-            ]
+      "description": "A named change to the rest of the spec: a `type`, which says how it's applied, plus that type's\nown fields.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Merges `value` into the spec.",
+          "properties": {
+            "type": {
+              "const": "merge",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/ScenarioValue",
+              "description": "The changes, in the same shape as the spec. Objects merge key by key, `null` removes a\nkey, and any other value, including a list, replaces the spec's. An object given a\ndifferent `type` replaces the spec's whole object."
+            }
           },
-          "description": "Where inputs are delivered, by key.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "effects": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ScenarioEffect"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "description": "The kinds of input to generate, by key.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "end": {
-          "description": "End of the default prototype, in the same forms as `start`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "generators": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ScenarioGeneratorType"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "description": "Named custom generator types that effects can reference.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "key": {
-          "description": "A name for the project, and the namespace of every effect's fully qualified key.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "prototypes": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ScenarioPrototype"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "description": "Named defaults that effects can opt into, by key.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "seed": {
-          "description": "Seed for the run's random numbers; 1 when omitted.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "signals": {
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/ScenarioSignal"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "description": "Checks run once after the simulation, by key.",
-          "type": [
-            "object",
-            "null"
-          ]
-        },
-        "start": {
-          "description": "Start of the default prototype: RFC 3339, `YYYY-MM-DD` or a CEL expression.",
-          "type": [
-            "string",
-            "null"
-          ]
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
         }
-      },
-      "type": "object"
+      ]
     },
     "ScenarioChannel": {
       "additionalProperties": false,
@@ -751,6 +653,127 @@
         }
       ],
       "description": "An effect's `trigger`: a clock rate expression, or a `{ type, ... }` trigger object."
+    },
+    "ScenarioValue": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScenarioChannel"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Where inputs are delivered, by key.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "effects": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScenarioEffect"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "The kinds of input to generate, by key.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "end": {
+          "description": "End of the default prototype, in the same forms as `start`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generators": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScenarioGeneratorType"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Named custom generator types that effects can reference.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "A name for the project, and the namespace of every effect's fully qualified key.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prototypes": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScenarioPrototype"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Named defaults that effects can opt into, by key.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "Seed for the run's random numbers; 1 when omitted.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "signals": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ScenarioSignal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Checks run once after the simulation, by key.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "start": {
+          "description": "Start of the default prototype: RFC 3339, `YYYY-MM-DD` or a CEL expression.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "Signal": {
       "additionalProperties": true,

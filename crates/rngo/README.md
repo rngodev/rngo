@@ -147,7 +147,10 @@ You can also define the above as a JSON (or YAML) spec:
         }
     },
     "scenarios": {
-        "backfill": { "prototypes": { "recent": { "start": "now - months(6)" } } }
+        "backfill": {
+            "type": "merge",
+            "value": { "prototypes": { "recent": { "start": "now - months(6)" } } }
+        }
     },
     "effects": {
         "user": {
