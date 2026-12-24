@@ -90,8 +90,8 @@ fn row_key(
 }
 
 /// A log persisted to `log.sqlite`, buffering writes in batched transactions. Its tables are a
-/// public contract that SQL signals query, documented in
-/// [`LOG.md`](https://github.com/rngodev/rngo/blob/main/LOG.md).
+/// public contract that SQL signals query, documented in the
+/// [log reference](https://rngo.dev/docs/reference/log).
 #[derive(Debug)]
 pub struct SqliteLog {
     state: Mutex<State>,

@@ -5,7 +5,7 @@ A **spec** describes the behavior of a system using the following components:
 - a `Proxy` routes inputs to the appropriate system interfaces and captures outputs
 - an `Audit` surfaces pattern in logged inputs and outputs and may set expectations
 
-Each is connected via a log, which persists all inputs, outputs and metadata. `SqliteLog` writes it to `log.sqlite`, whose tables SQL signals query; they are documented in [LOG.md](https://github.com/rngodev/rngo/blob/main/LOG.md).
+Each is connected via a log, which persists all inputs, outputs and metadata. `SqliteLog` writes it to `log.sqlite`, whose tables SQL signals query; they are documented in the [log reference](https://rngo.dev/docs/reference/log).
 
 ## DSL
 

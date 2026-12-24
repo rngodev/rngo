@@ -154,13 +154,18 @@ impl Step {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct Input {
+    /// Unique and increasing across the run.
     pub id: u64,
+    /// The key of the effect that produced it.
     pub effect: String,
     /// Its effect's fully qualified key.
     #[serde(default)]
     pub key: EffectKey,
+    /// The simulated time it happened.
     pub timestamp: Timestamp,
+    /// The generated value.
     pub data: Value,
+    /// What its generators recorded about generating it.
     pub metadata: Vec<GeneratorMetadata>,
     /// The key of the channel the proxy sends it to: its effect's channel, else its prototype's.
     /// Only routing uses it, so it is never serialized, and inputs read back from a
@@ -168,7 +173,7 @@ pub struct Input {
     #[serde(skip)]
     pub channel: Option<String>,
     /// The earlier inputs its generator sampled. [`SqliteLog`](crate::SqliteLog) stores them in its
-    /// `references` table, so they are never serialized, and inputs read back from it have none.
+    /// `input_references` table, so they are never serialized, and inputs read back from it have none.
     #[serde(skip)]
     pub references: Vec<InputReference>,
 }
@@ -286,7 +291,7 @@ impl EffectBuilder {
         self
     }
 
-    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1. With an `end` and no trigger, the effect spreads this many attempts across its window, which must be at least `limit` milliseconds long.
+    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1. With an `end` and no trigger, the effect fires exactly `limit` times, spread across its window, which must be at least that many milliseconds long.
     pub fn limit(mut self, limit: u64) -> Self {
         self.limit = Some(limit);
         self
@@ -316,7 +321,7 @@ impl EffectBuilder {
         self
     }
 
-    /// Fires the effect at the rate a CEL expression returns, such as `hz(1, day)`. Without any trigger, an effect with an `end` and a `limit` spreads exactly `limit` inputs across its window, and otherwise fires at `hz(1, day)`.
+    /// Fires the effect at the rate a CEL expression returns, such as `hz(1, day)`, which is also the default for an effect without both an `end` and a `limit`.
     pub fn trigger_expression(mut self, expression: impl Into<String>) -> Self {
         self.trigger = Some(TriggerConfig::ClockExpression(expression.into()));
         self

@@ -14,9 +14,10 @@ use crate::{FormatError, ParseError, spec};
 
 const TEMPLATE_NAME: &str = "template";
 
-/// Formats each event by rendering a Handlebars template against the whole `Input` (with the
-/// effect exposed as `effect.key`, its fully qualified key as `effect.qualified`, and that key's
-/// parts as `effect.namespace`, `effect.resource` and `effect.action`), without HTML escaping and with a `json` helper that serializes its one argument.
+/// Formats each event by rendering a Handlebars template against the whole `Input`, with the effect
+/// exposed as `effect.key` and the parts of its fully qualified key as `effect.namespace`,
+/// `effect.resource` and `effect.action`. Doesn't escape HTML, and has a `json` helper that
+/// serializes its one argument.
 #[derive(Debug)]
 pub(crate) struct TemplateFormat {
     hbs: Handlebars<'static>,
@@ -68,7 +69,6 @@ impl Format for TemplateFormat {
         let mut context = serde_json::to_value(event)?;
         context["effect"] = json!({
             "key": event.effect,
-            "qualified": event.key.to_string(),
             "namespace": event.key.namespace,
             "resource": event.key.resource,
             "action": event.key.action,
@@ -175,15 +175,15 @@ mod tests {
     }
 
     #[test]
-    fn exposes_the_effects_qualified_key() {
+    fn exposes_the_effects_key_and_its_parts() {
         let event = Input::new(7, "user.post", Timestamp::now(), json!({}))
             .key(crate::EffectKey::parse("user.post").namespace("shop"));
         let output = TemplateFormat::new(
-            "{{effect.qualified}} {{effect.namespace}} {{effect.resource}} {{effect.action}} {{effect.key}}",
+            "{{effect.namespace}} {{effect.resource}} {{effect.action}} {{effect.key}}",
         )
         .unwrap()
         .format(&event, &FormatContext::new());
-        assert_eq!(output.unwrap(), "shop/user.post shop user post user.post");
+        assert_eq!(output.unwrap(), "shop user post user.post");
     }
 
     #[test]

@@ -53,7 +53,7 @@ An unknown field on an effect, a trigger object, a scenario, a channel or a cust
 
 ## Log
 
-A log (`log.sqlite`) records the version of its table layout, which [LOG.md](LOG.md) documents. `rngo` opens only logs of the version it writes, and reports a log of another version, or one written before logs were versioned, without changing it. SQL signals written against one version may need updating for the next.
+A log (`log.sqlite`) records the version of its table layout, which the [log reference](https://rngo.dev/docs/reference/log) documents. `rngo` opens only logs of the version it writes, and reports a log of another version, or one written before logs were versioned, without changing it. SQL signals written against one version may need updating for the next.
 
 ### Version 1
 

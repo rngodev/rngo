@@ -155,10 +155,11 @@ fn zero_prototype_limit_is_a_build_error() {
 }
 
 fn spec_inputs(value: serde_json::Value, scenario: Option<&str>) -> Vec<Input> {
-    let mut spec = rngo::spec::from_value(value).unwrap();
+    let mut builder = rngo::spec::Spec::builder(value);
     if let Some(scenario) = scenario {
-        spec = spec.with_scenario(scenario).unwrap();
+        builder = builder.scenario(scenario);
     }
+    let spec = builder.build().unwrap();
     Dialect::primitive()
         .parse_simulation(&spec)
         .unwrap()

@@ -4,7 +4,7 @@ use crate::error::{ParseError, ParseErrorKind, ParseErrors};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// The spec format version this rngo reads; a spec with no `version` is version 1.
 pub const SPEC_VERSION: u32 = 1;
@@ -12,20 +12,42 @@ pub const SPEC_VERSION: u32 = 1;
 /// Where changes between spec format versions are explained.
 pub const MIGRATION_URL: &str = "https://github.com/rngodev/rngo/blob/main/MIGRATING.md";
 
-/// Parses a spec from a JSON value, checking its `version` and flagging pre-versioning keys before the strict parse. Also checks that the spec is valid with each of its scenarios applied.
-pub fn from_value(value: serde_json::Value) -> Result<Spec, ParseErrors> {
-    check_version(&value)?;
-    let spec = parse_strict(value)?;
-    let errors: ParseErrors = spec
-        .scenarios
-        .keys()
-        .filter_map(|name| spec.with_scenario(name).err())
-        .flatten()
-        .collect();
-    if errors.is_empty() {
-        Ok(spec)
-    } else {
-        Err(errors)
+/// Parses a spec from its JSON form; short for [`Spec::builder`] with no scenario.
+pub fn from_value(value: Value) -> Result<Spec, ParseErrors> {
+    Spec::builder(value).build()
+}
+
+/// Builds a [`Spec`] from its JSON form, with one of its scenarios applied if asked.
+#[derive(Clone, Debug)]
+pub struct SpecBuilder {
+    value: Value,
+    scenario: Option<String>,
+}
+
+impl SpecBuilder {
+    /// Merges the scenario `name` into the spec, which is then built with no `scenarios`.
+    pub fn scenario(mut self, name: impl Into<String>) -> Self {
+        self.scenario = Some(name.into());
+        self
+    }
+
+    /// Errors if the spec's `version` isn't supported, or if the spec isn't valid on its own and with each of its scenarios.
+    pub fn build(self) -> Result<Spec, ParseErrors> {
+        check_version(&self.value)?;
+        let spec = parse_strict(self.value)?;
+        let errors: ParseErrors = spec
+            .scenarios
+            .keys()
+            .filter_map(|name| apply_scenario(&spec, name).err())
+            .flatten()
+            .collect();
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        match self.scenario {
+            Some(name) => apply_scenario(&spec, &name),
+            None => Ok(spec),
+        }
     }
 }
 
@@ -126,6 +148,7 @@ pub const SCHEMA_NAMES: [&str; 6] = [
     "scenario",
 ];
 
+/// A whole spec: the inputs to generate, where they go and the checks to run on what comes back.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -134,8 +157,8 @@ pub struct Spec {
     /// The spec format version; 1 when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     /// A name for the project, and the namespace of every effect's fully qualified key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Seed for the run's random numbers; 1 when omitted.
     pub seed: Option<u64>,
@@ -143,6 +166,7 @@ pub struct Spec {
     pub start: Option<String>,
     /// End of the default prototype, in the same forms as `start`.
     pub end: Option<String>,
+    /// Named defaults that effects can opt into, by key.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub prototypes: IndexMap<String, Prototype>,
     /// The kinds of input to generate, by key.
@@ -162,53 +186,65 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// Returns the spec with scenario `name` merged into it, and no `scenarios` left; errors if the spec doesn't define it or isn't valid with it.
-    pub fn with_scenario(&self, name: &str) -> Result<Spec, ParseErrors> {
-        let Some(patch) = self.scenarios.get(name) else {
-            return Err(
-                ParseError::invalid(format!("the spec defines no scenario \"{name}\""))
-                    .at(["scenarios"])
-                    .into(),
-            );
-        };
-        for key in ["version", "scenarios"] {
-            if patch.contains_key(key) {
-                return Err(ParseError::invalid(format!("a scenario can't set `{key}`"))
-                    .at(["scenarios", name, key])
-                    .into());
-            }
+    /// Builds a spec from its JSON form, `value`.
+    pub fn builder(value: Value) -> SpecBuilder {
+        SpecBuilder {
+            value,
+            scenario: None,
         }
+    }
+}
 
-        let mut base = self.clone();
-        base.scenarios.clear();
-        let mut merged = match serde_json::to_value(&base) {
-            Ok(Value::Object(merged)) => merged,
-            Ok(_) => Map::new(),
-            Err(error) => return Err(ParseError::invalid(error.to_string()).into()),
-        };
-        scenario::merge(&mut merged, patch);
-        let spec = parse_strict(merged.into()).map_err(|e| e.prefixed(&["scenarios", name]))?;
-
-        let unused: ParseErrors =
-            spec.prototypes
-                .keys()
-                .filter(|key| !self.prototypes.contains_key(*key))
-                .filter(|key| {
-                    !spec
-                        .effects
-                        .values()
-                        .any(|effect| effect.prototype.as_ref() == Some(key))
-                })
-                .map(|key| {
-                    ParseError::invalid("the scenario adds this prototype, but no effect uses it")
-                        .at(["scenarios", name, "prototypes", key.as_str()])
-                })
-                .collect();
-        if unused.is_empty() {
-            Ok(spec)
-        } else {
-            Err(unused)
+/// Returns `spec` with its scenario `name` merged in and no `scenarios` left; errors if it doesn't define the scenario or isn't valid with it.
+fn apply_scenario(spec: &Spec, name: &str) -> Result<Spec, ParseErrors> {
+    let Some(patch) = spec.scenarios.get(name) else {
+        return Err(
+            ParseError::invalid(format!("the spec defines no scenario \"{name}\""))
+                .at(["scenarios"])
+                .into(),
+        );
+    };
+    for key in ["version", "scenarios"] {
+        if patch.contains_key(key) {
+            return Err(ParseError::invalid(format!("a scenario can't set `{key}`"))
+                .at(["scenarios", name, key])
+                .into());
         }
+    }
+
+    let mut base = spec.clone();
+    base.scenarios.clear();
+    let mut merged = match serde_json::to_value(&base) {
+        Ok(Value::Object(merged)) => merged,
+        Ok(_) => Map::new(),
+        Err(error) => return Err(ParseError::invalid(error.to_string()).into()),
+    };
+    scenario::merge(&mut merged, patch);
+    let patched = parse_strict(merged.into()).map_err(|e| e.prefixed(&["scenarios", name]))?;
+
+    let unused: ParseErrors = patched
+        .prototypes
+        .keys()
+        .filter(|key| !spec.prototypes.contains_key(*key))
+        .filter(|key| {
+            !patched
+                .effects
+                .values()
+                .any(|effect| effect.prototype.as_ref() == Some(key))
+        })
+        .map(|key| {
+            ParseError::invalid("the scenario adds this prototype, but no effect uses it").at([
+                "scenarios",
+                name,
+                "prototypes",
+                key.as_str(),
+            ])
+        })
+        .collect();
+    if unused.is_empty() {
+        Ok(patched)
+    } else {
+        Err(unused)
     }
 }
 
@@ -218,12 +254,17 @@ impl Spec {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Prototype {
+    /// When its effects start.
     pub start: Option<String>,
+    /// When its effects end.
     pub end: Option<String>,
+    /// The most inputs each of its effects produces.
     pub limit: Option<NonZeroU64>,
+    /// Key of the channel its effects' inputs are delivered to.
     pub channel: Option<String>,
 }
 
+/// What fires an effect.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -231,8 +272,16 @@ pub struct Prototype {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub enum Trigger {
-    Clock { rate: String },
-    Effect { key: String },
+    /// Fires at a rate.
+    Clock {
+        /// A CEL expression, such as `hz(1, day)`.
+        rate: String,
+    },
+    /// Fires once for each input of another effect.
+    Effect {
+        /// The other effect's key.
+        key: String,
+    },
 }
 
 /// An effect's `trigger`: a clock rate expression, or a `{ type, ... }` trigger object.
@@ -273,6 +322,7 @@ impl<'de> Deserialize<'de> for TriggerUnion {
     }
 }
 
+/// A kind of input: when it happens, where it goes and how its data is generated.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -286,21 +336,21 @@ pub struct Effect {
     pub start: Option<String>,
     /// When the effect ends, overriding its prototype's.
     pub end: Option<String>,
-    /// Maximum number of inputs the effect produces. With an `end` and no `trigger`, the effect
-    /// instead spreads exactly this many attempts across its window, each at a random time in its
-    /// own equal slice; the window must be at least `limit` milliseconds long, and an attempt whose
-    /// generator skips isn't retried.
+    /// The most inputs the effect produces, overriding its prototype's. With an `end` and no
+    /// `trigger`, the effect fires exactly this many times, spread across its window, which must
+    /// be at least this many milliseconds long.
     pub limit: Option<NonZeroU64>,
-    /// What fires the effect: a clock rate expression or another effect. Without one, an effect
-    /// with an `end` and a `limit` spreads its limit across its window, and otherwise fires about
-    /// once a day (`hz(1, day)`).
+    /// What fires the effect. Without one, an effect with an `end` and a `limit` spreads its limit
+    /// across its window, and any other fires about once a day (`hz(1, day)`).
     pub trigger: Option<TriggerUnion>,
-    /// Extra data attached to every input.
+    /// Facts about the effect for its channel and format to read, such as the `table` the `sql`
+    /// format inserts into.
     pub metadata: Option<Value>,
     /// How each input's data is generated.
     pub generator: Generator,
 }
 
+/// How an input is rendered: a `type` plus that type's own fields.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -315,22 +365,26 @@ pub struct Format {
     pub fields: IndexMap<String, Value>,
 }
 
+/// How a value is generated: a `type` plus that type's own fields.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Generator {
+    /// The generator type: a built-in one, or a custom one from the spec's `generators`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
     #[serde(flatten)]
     pub fields: IndexMap<String, Value>,
 }
 
+/// A custom generator type, which generators name as their `type`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct GeneratorType {
+    /// The generator to run wherever the type is used.
     pub generator: Generator,
 }
 
@@ -486,29 +540,36 @@ impl Run {
     }
 }
 
-/// A readiness check: exactly one of `http` and `command`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+/// A readiness check: a command retried until it passes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Ready {
-    /// A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the
-    /// environment.
+    /// The shell command to retry until it exits zero.
+    pub command: String,
+    /// How many seconds to keep trying; 30 when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub http: Option<String>,
-    /// A shell command that must exit zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<String>,
-    /// How long to keep checking, e.g. `30s` (the default) or `2m`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<String>,
+    pub timeout: Option<NonZeroU32>,
 }
 
+impl Ready {
+    /// A check that retries `command` for the default time.
+    pub fn new(command: impl Into<String>) -> Self {
+        Ready {
+            command: command.into(),
+            timeout: None,
+        }
+    }
+}
+
+/// A check on the log: a `type` plus that type's own fields.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Signal {
+    /// The signal type. Built in: `sql`.
     #[serde(rename = "type")]
     pub kind: Option<String>,
     #[serde(flatten)]
@@ -719,7 +780,7 @@ mod tests {
                     "pg-up": {
                         "phase": "setup",
                         "needs": ["pg"],
-                        "run": { "type": "wait", "command": "pg_isready", "timeout": "1m" }
+                        "run": { "type": "wait", "command": "pg_isready", "timeout": 60 }
                     },
                     "dump": { "phase": "teardown", "run": { "type": "command", "command": "dump" } }
                 }
@@ -730,7 +791,7 @@ mod tests {
         assert!(matches!(&hooks["pg"].run, Run::Service { command } if command == "postgres"));
         assert_eq!(hooks["pg-up"].needs, ["pg"]);
         assert!(
-            matches!(&hooks["pg-up"].run, Run::Wait(ready) if ready.command.as_deref() == Some("pg_isready") && ready.timeout.as_deref() == Some("1m"))
+            matches!(&hooks["pg-up"].run, Run::Wait(ready) if ready.command == "pg_isready" && ready.timeout.is_some_and(|t| t.get() == 60))
         );
         assert_eq!(hooks["dump"].phase, Phase::Teardown);
     }
@@ -745,6 +806,22 @@ mod tests {
             (
                 json!({ "phase": "setup", "run": { "type": "command", "command": "true", "ready": {} } }),
                 "unknown field `ready`",
+            ),
+            (
+                json!({ "phase": "setup", "run": { "type": "wait", "http": "http://localhost" } }),
+                "unknown field `http`",
+            ),
+            (
+                json!({ "phase": "setup", "run": { "type": "wait" } }),
+                "missing field `command`",
+            ),
+            (
+                json!({ "phase": "setup", "run": { "type": "wait", "command": "true", "timeout": "30s" } }),
+                "invalid type: string \"30s\"",
+            ),
+            (
+                json!({ "phase": "setup", "run": { "type": "wait", "command": "true", "timeout": 0 } }),
+                "expected a nonzero u32",
             ),
             (
                 json!({ "phase": "setup", "after": [], "run": { "type": "command", "command": "true" } }),

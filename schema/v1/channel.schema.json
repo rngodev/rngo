@@ -80,23 +80,15 @@
           "description": "Retries a check until it passes or its `timeout` runs out.",
           "properties": {
             "command": {
-              "description": "A shell command that must exit zero.",
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "http": {
-              "description": "A URL that must answer a GET with a 2xx status. `$VAR` and `${VAR}` are read from the\nenvironment.",
-              "type": [
-                "string",
-                "null"
-              ]
+              "description": "The shell command to retry until it exits zero.",
+              "type": "string"
             },
             "timeout": {
-              "description": "How long to keep checking, e.g. `30s` (the default) or `2m`.",
+              "description": "How many seconds to keep trying; 30 when omitted.",
+              "format": "uint32",
+              "minimum": 1,
               "type": [
-                "string",
+                "integer",
                 "null"
               ]
             },
@@ -106,7 +98,8 @@
             }
           },
           "required": [
-            "type"
+            "type",
+            "command"
           ],
           "type": "object"
         }

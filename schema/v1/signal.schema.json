@@ -1,8 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
+  "description": "A check on the log: a `type` plus that type's own fields.",
   "properties": {
     "type": {
+      "description": "The signal type. Built in: `sql`.",
       "type": [
         "string",
         "null"
