@@ -179,7 +179,7 @@ pub(crate) fn render(
     }
 }
 
-/// Builds a process that runs `command` through the platform shell: `sh -c` on Unix, `cmd /C` on
+/// Builds a process that runs `command` through the platform shell: `sh -c` on Unix, `cmd /S /C` on
 /// Windows (so on Windows, commands are `cmd` syntax). It is placed in its own process group, so a
 /// terminal Ctrl-C reaches rngo but not its channel subprocesses.
 pub(crate) fn shell(command: &str) -> Command {
@@ -196,7 +196,7 @@ pub(crate) fn shell(command: &str) -> Command {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         let mut cmd = Command::new("cmd");
         // `raw_arg` so std doesn't re-quote the command; `cmd` parses its own command line.
-        cmd.arg("/C").raw_arg(command);
+        cmd.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
         cmd
     }
