@@ -4,6 +4,14 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Added
+
+- **`shell` template helper.** `{{shell value}}` inserts a value as one quoted argument for the shell an `exec` command runs in, so generated text with spaces, quotes or `$` reaches the command unchanged, e.g. `node scripts/browse.mjs {{shell data}}`. A string is quoted as it is; any other value as JSON. It quotes for `sh` on macOS and Linux and for `cmd` on Windows, where a value with a line break is a render error, since `cmd` can't pass one.
+
+### Fixed
+
+- On Windows, an `exec`, `stream`, `batch` or hook command that starts with a quoted program path, such as `"C:\Program Files\tool.exe" --flag "value"`, no longer has its first and last quotes stripped by `cmd`.
+
 ## 0.43.0 - 2026-12-24
 
 ### Added
