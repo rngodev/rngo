@@ -620,7 +620,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             errors.to_string(),
-            "failed to parse `effects.a.trigger`: `invalid type: integer `1`, expected a rate expression or a { type, ... } object`"
+            "failed to parse `effects.a.trigger`: invalid type: integer `1`, expected a rate expression or a { type, ... } object"
         );
     }
 

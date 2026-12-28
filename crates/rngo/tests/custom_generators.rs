@@ -173,7 +173,7 @@ fn unknown_generator_type_names_the_type_and_its_path() {
 
     assert_eq!(
         parse_errors(json).to_string(),
-        "failed to parse `effects.a.generator.type`: `unknown generator type \"nonexistent\"`"
+        "failed to parse `effects.a.generator.type`: unknown generator type \"nonexistent\""
     );
 }
 
@@ -190,7 +190,7 @@ fn unknown_type_inside_a_custom_generator_points_at_the_custom_generator() {
 
     assert_eq!(
         parse_errors(json).to_string(),
-        "failed to parse `generators.user.generator.properties.x.type`: `unknown generator type \"nope\"`"
+        "failed to parse `generators.user.generator.properties.x.type`: unknown generator type \"nope\""
     );
 }
 
@@ -209,7 +209,7 @@ fn build_error_inside_a_custom_generator_points_at_the_custom_generator() {
 
     let message = build(json).unwrap_err();
     assert!(
-        message.starts_with("failed to build `generators.code.generator`: `invalid pattern"),
+        message.starts_with("failed to build `generators.code.generator`: invalid pattern"),
         "{message}"
     );
 }
