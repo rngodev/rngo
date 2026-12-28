@@ -291,7 +291,7 @@ impl EffectBuilder {
         self
     }
 
-    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1. With an `end` and no trigger, the effect fires exactly `limit` times, spread across its window, which must be at least that many milliseconds long.
+    /// The most inputs the effect produces, overriding its prototype's limit; skipped attempts don't count. Must be at least 1. With an `end` and no trigger, the effect fires exactly `limit` times, spread across its window; in a window shorter than `limit` milliseconds, several share a timestamp.
     pub fn limit(mut self, limit: u64) -> Self {
         self.limit = Some(limit);
         self
@@ -406,21 +406,7 @@ impl EffectBuilder {
         }
         let trigger_config = match (self.trigger, end, limit) {
             (Some(trigger), _, _) => trigger,
-            (None, Some(end), Some(limit)) => {
-                if let Some(start) = start
-                    && start < end
-                    && end.duration_since(start).as_millis() < i128::from(limit)
-                {
-                    errors.push(BuildError::effect(
-                        self.key.clone(),
-                        EffectPart::Limit,
-                        format!(
-                            "an effect with no trigger spreads its limit across its window, which must be at least {limit} milliseconds long"
-                        ),
-                    ));
-                }
-                TriggerConfig::Spread { end, limit }
-            }
+            (None, Some(end), Some(limit)) => TriggerConfig::Spread { end, limit },
             (None, _, _) => TriggerConfig::ClockExpression("hz(1, day)".into()),
         };
         let Some(start) = start.filter(|_| errors.is_empty()) else {
@@ -518,7 +504,7 @@ fn build_trigger(
             log_reader: log_reader.clone(),
             key,
             sim_start: origin,
-            last_offset: 0,
+            last_id: 0,
         }),
         TriggerConfig::ClockHertz(hertz) => clock(Clock::builder().hertz(hertz)),
         TriggerConfig::ClockExpression(expression) => {

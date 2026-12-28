@@ -335,34 +335,26 @@ fn an_untriggered_limit_without_an_end_stays_daily() {
 }
 
 #[test]
-fn a_window_shorter_than_the_limit_in_milliseconds_is_an_error() {
-    let errors = Simulation::builder()
-        .effect("ping", |e| {
-            e.start(ts("2024-01-01"))
-                .end(ts("2024-01-01") + jiff::SignedDuration::from_millis(5))
-                .limit(6)
-                .generator(constant().value(1))
-        })
-        .standalone()
-        .unwrap_err();
-
-    assert_eq!(errors.len(), 1);
-    assert!(
-        errors[0].to_string().contains("effects.ping.limit"),
-        "{}",
-        errors[0]
-    );
-
+fn a_window_shorter_than_the_limit_in_milliseconds_shares_timestamps() {
+    let start = ts("2024-01-01");
+    let end = start + jiff::SignedDuration::from_millis(5);
     let inputs: Vec<_> = Simulation::builder()
         .effect("ping", |e| {
-            e.start(ts("2024-01-01"))
-                .end(ts("2024-01-01") + jiff::SignedDuration::from_millis(5))
-                .limit(5)
+            e.start(start)
+                .end(end)
+                .limit(20)
                 .generator(constant().value(1))
         })
         .standalone()
         .unwrap()
         .filter_map(|step| step.unwrap().into_input())
         .collect();
-    assert_eq!(inputs.len(), 5);
+    let stamps = timestamps(&inputs, "ping");
+
+    assert_eq!(stamps.len(), 20);
+    assert!(stamps.windows(2).all(|w| w[0] <= w[1]), "{stamps:?}");
+    assert!(
+        stamps.iter().all(|t| (start..end).contains(t)),
+        "{stamps:?}"
+    );
 }

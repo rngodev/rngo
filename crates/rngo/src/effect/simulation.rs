@@ -317,4 +317,32 @@ mod tests {
         assert!(yielded > 0);
         assert!(simulation.log().last().is_some());
     }
+
+    #[test]
+    fn skipped_upstream_attempts_trigger_nothing() {
+        use crate::Step;
+        use crate::build::constant;
+
+        let simulation = super::Simulation::builder()
+            .effect("upstream", |e| {
+                e.trigger_hertz(1.0)
+                    .limit(4)
+                    .generator(AlternatingGeneratorBuilder)
+            })
+            .effect("downstream", |e| {
+                e.trigger_effect("upstream").generator(constant().value(1))
+            })
+            .standalone()
+            .unwrap();
+        let steps: Vec<_> = simulation.map(Result::unwrap).collect();
+        let count = |f: &dyn Fn(&Step) -> bool| steps.iter().filter(|s| f(s)).count();
+
+        let upstream_inputs = count(&|s| matches!(s, Step::Input(i) if i.effect == "upstream"));
+        let upstream_skips = count(&|s| matches!(s, Step::Skipped(i) if i.effect == "upstream"));
+        let downstream_inputs = count(&|s| matches!(s, Step::Input(i) if i.effect == "downstream"));
+
+        assert_eq!(upstream_inputs, 4);
+        assert!(upstream_skips > 0);
+        assert_eq!(downstream_inputs, upstream_inputs);
+    }
 }

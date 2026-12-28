@@ -26,7 +26,8 @@ pub trait LogWriter: std::fmt::Debug + Send + Sync {
 /// reports the failure from its next write or flush instead.
 pub trait LogReader: std::fmt::Debug + Send + Sync {
     fn last(&self) -> Option<Arc<Input>>;
-    fn last_for_effect(&self, key: &str) -> Option<Arc<Input>>;
+    /// The earliest-logged input of effect `key` whose id is greater than `after_id`.
+    fn next_for_effect(&self, key: &str, after_id: u64) -> Option<Arc<Input>>;
     /// A random input of effect `key` that passes `filter`, possibly one sampled before.
     fn random_for_effect(
         &self,

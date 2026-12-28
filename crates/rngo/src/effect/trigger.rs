@@ -38,7 +38,8 @@ pub(super) enum Trigger {
         log_reader: Arc<dyn LogReader>,
         key: String,
         sim_start: Timestamp,
-        last_offset: i64,
+        /// The id of the last input of `key` this trigger fired for; it fires once for each later one.
+        last_id: u64,
     },
     Clock {
         clock: Clock,
@@ -63,11 +64,10 @@ impl Trigger {
                 log_reader,
                 key,
                 sim_start,
-                last_offset,
+                last_id,
             } => {
-                let input_event = log_reader.last_for_effect(key)?;
-                let offset = input_event.timestamp.duration_since(*sim_start).as_millis() as i64;
-                (offset > *last_offset).then_some(offset)
+                let input = log_reader.next_for_effect(key, *last_id)?;
+                Some(offset_since(&input, *sim_start))
             }
         }
     }
@@ -79,19 +79,14 @@ impl Trigger {
                 log_reader,
                 key,
                 sim_start,
-                last_offset,
+                last_id,
             } => {
-                if let Some(input_event) = log_reader.last_for_effect(key) {
-                    let offset =
-                        input_event.timestamp.duration_since(*sim_start).as_millis() as i64;
-                    *last_offset = offset;
-                    Some(Ok(TriggerEvent {
-                        sim_offset: offset,
-                        input_event: Some(input_event.clone()),
-                    }))
-                } else {
-                    None
-                }
+                let input = log_reader.next_for_effect(key, *last_id)?;
+                *last_id = input.id;
+                Some(Ok(TriggerEvent {
+                    sim_offset: offset_since(&input, *sim_start),
+                    input_event: Some(input),
+                }))
             }
             Trigger::Clock { clock, next } => match next.take()? {
                 Ok(offset) => {
@@ -113,4 +108,8 @@ impl Trigger {
             }
         }
     }
+}
+
+fn offset_since(input: &Input, sim_start: Timestamp) -> i64 {
+    input.timestamp.duration_since(sim_start).as_millis() as i64
 }

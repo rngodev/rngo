@@ -2,7 +2,7 @@ use rand::RngExt;
 use rand_pcg::Pcg32;
 use rand_seeder::Seeder;
 
-/// Yields `limit` strictly increasing offsets in `[start, end)`, one uniform random time in each of `limit` equal slots.
+/// Yields `limit` offsets in `[start, end)`, one uniform random time in each of `limit` equal slots. They strictly increase when the window is at least `limit` milliseconds long; in a shorter one, several are equal.
 #[derive(Debug)]
 pub(super) struct Spread {
     rng: Pcg32,
@@ -13,7 +13,7 @@ pub(super) struct Spread {
 }
 
 impl Spread {
-    /// Seeds from `{seed}-{key}` like the clock; `start` and `end` are milliseconds since the origin, and `end - start` must be at least `limit`.
+    /// Seeds from `{seed}-{key}` like the clock; `start` and `end` are milliseconds since the origin, and `end` must be after `start`.
     pub(super) fn new(key: &str, seed: u64, start: i64, end: i64, limit: u64) -> Self {
         Spread {
             rng: Seeder::from(&format!("{seed}-{key}")).into_rng(),
@@ -99,5 +99,14 @@ mod tests {
         let offsets: Vec<_> = Spread::new("a", 1, 10, 15, 5).collect();
 
         assert_eq!(offsets, vec![10, 11, 12, 13, 14]);
+    }
+
+    #[test]
+    fn a_window_shorter_than_limit_repeats_offsets_in_order() {
+        let offsets: Vec<_> = Spread::new("a", 1, 10, 13, 7).collect();
+
+        assert_eq!(offsets.len(), 7);
+        assert!(offsets.windows(2).all(|w| w[0] <= w[1]), "{offsets:?}");
+        assert!(offsets.iter().all(|o| (10..13).contains(o)), "{offsets:?}");
     }
 }
