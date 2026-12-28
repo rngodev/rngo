@@ -7,6 +7,18 @@ Each release has a section named after its version. Changes that break existing 
 ### Added
 
 - **`shell` template helper.** `{{shell value}}` inserts a value as one quoted argument for the shell an `exec` command runs in, so generated text with spaces, quotes or `$` reaches the command unchanged, e.g. `node scripts/browse.mjs {{shell data}}`. A string is quoted as it is; any other value as JSON. It quotes for `sh` on macOS and Linux and for `cmd` on Windows, where a value with a line break is a render error, since `cmd` can't pass one.
+- **How long each `exec` input took to run.** The log's `metadata` table has an `exec` row for each input an `exec` channel ran, including one whose command failed, with the input's `input_id` and `{ channel, started_at, ended_at, exit_status }` (`started_at` and `ended_at` are wall-clock milliseconds). A SQL signal can fail when an effect's inputs are slow:
+
+  ```yaml
+  home-page-loads-quickly:
+    type: sql
+    query: >
+      SELECT max((m.data ->> 'ended_at') - (m.data ->> 'started_at'))
+      FROM metadata m
+      JOIN inputs i ON i.id = m.input_id
+      WHERE m.type = 'exec' AND i.effect = 'browser.home.visit'
+    expect: result < 2000
+  ```
 
 ### Fixed
 
