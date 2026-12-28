@@ -20,6 +20,27 @@ Each release has a section named after its version. Changes that break existing 
     expect: result < 2000
   ```
 
+- **`merge` generator.** A `merge` runs each of its `generators` and combines the objects they produce into one, so a set of fields shared across effects can be a custom generator type that each effect merges with its own. A later generator's field wins, and the merge is shallow. If a generator skips, the input skips; if one produces something other than an object, an error is recorded and the input skips.
+
+  ```yaml
+  generators:
+    row:
+      generator:
+        type: object
+        properties:
+          id: { type: string, pattern: "[a-zA-Z0-9]{32}" }
+          created_at: { type: context, path: [clock, now] }
+  effects:
+    posts.create:
+      generator:
+        type: merge
+        generators:
+          - type: row
+          - type: object
+            properties:
+              title: { type: string, pattern: "[A-Za-z ]{10,50}" }
+  ```
+
 ### Changed
 
 - **A spread window can be shorter than its `limit`.** An effect with an `end`, a `limit` and no `trigger` no longer fails to build when its window is shorter than `limit` milliseconds; several of its inputs then share a timestamp.
