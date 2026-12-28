@@ -20,6 +20,10 @@ Each release has a section named after its version. Changes that break existing 
     expect: result < 2000
   ```
 
+### Changed
+
+- **Error messages read cleanly.** A spec error no longer wraps its message in backticks, so ``failed to build `effects.a.trigger`: `could not compile expression: ...` `` is now ``failed to build `effects.a.trigger`: could not compile expression: ...``; spec paths and names keep theirs. The CLI prints each error on its own `error:` line, indents the further lines of a multi-line error under it, and with `--scenario` names the scenario once, with its errors indented under it. In the library, a `ParseErrors` or `BuildErrors` indents the further lines of each error too. Code that matches on error text needs updating.
+
 ### Fixed
 
 - On Windows, an `exec`, `stream`, `batch` or hook command that starts with a quoted program path, such as `"C:\Program Files\tool.exe" --flag "value"`, no longer has its first and last quotes stripped by `cmd`.

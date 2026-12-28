@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use rngo::StopHandle;
-use rngo_cli::{eval, init, skills};
+use rngo_cli::{eval, init, report, skills};
 
 /// Simulate code usage, record everything and analyze the results
 #[derive(Parser)]
@@ -93,7 +93,7 @@ fn main() {
     match cli.command {
         Commands::Init { dir, default } => {
             if let Err(e) = init::init(&dir, default) {
-                eprintln!("error: {e}");
+                print_error(e.as_ref());
                 std::process::exit(1);
             }
         }
@@ -119,17 +119,22 @@ fn main() {
             Ok(false) => std::process::exit(1),
             Err(e) => {
                 eprintln!();
-                eprintln!("error: {e}");
+                print_error(e.as_ref());
                 std::process::exit(1);
             }
         },
         Commands::Skills { command } => match command {
             SkillsCommands::Install { path } => {
                 if let Err(e) = skills::install(std::path::Path::new("."), path) {
-                    eprintln!("error: {e}");
+                    print_error(e.as_ref());
                     std::process::exit(1);
                 }
             }
         },
     }
+}
+
+/// Prints `error` to stderr, formatted by [`report::format_error`].
+fn print_error(error: &(dyn std::error::Error + 'static)) {
+    eprint!("{}", report::format_error(error));
 }

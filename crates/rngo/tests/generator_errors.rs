@@ -50,7 +50,7 @@ fn builder() {
     assert_eq!(object_path[0].key, "age");
     assert_eq!(
         object_error.to_string(),
-        "failed to build `effects.object.generator.properties.age`: `minimum is greater than maximum`"
+        "failed to build `effects.object.generator.properties.age`: minimum is greater than maximum"
     );
 
     let no_generator_error = errors
@@ -112,7 +112,7 @@ fn nested_build_error_displays_its_spec_path() {
     let message = errors.to_string();
     assert!(
         message.starts_with(
-            "failed to build `effects.a.generator.properties.x.items`: `expression compilation failed"
+            "failed to build `effects.a.generator.properties.x.items`: expression compilation failed"
         ),
         "{message}"
     );
