@@ -4,6 +4,7 @@ pub(crate) mod context;
 pub(crate) mod custom;
 pub(crate) mod function;
 mod json_pointer;
+pub(crate) mod merge;
 pub(crate) mod number;
 pub(crate) mod object;
 pub(crate) mod reference;
@@ -17,6 +18,7 @@ pub(crate) use context::Context;
 pub(crate) use function::Function;
 use jiff::Timestamp;
 pub use json_pointer::{JsonPointer, JsonPointerPart};
+pub(crate) use merge::Merge;
 pub(crate) use number::Number;
 pub(crate) use object::Object;
 pub(crate) use reference::Reference;
@@ -62,6 +64,7 @@ impl GeneratorEdge {
                 vec!["options".into(), self.key.clone(), "generator".into()]
             }
             GeneratorEdgeKind::Items => vec!["items".into()],
+            GeneratorEdgeKind::Generator => vec!["generators".into(), self.key.clone()],
             GeneratorEdgeKind::Other(kind) => vec![kind.into(), self.key.clone()],
         }
     }
@@ -79,6 +82,8 @@ pub enum GeneratorEdgeKind {
     Option,
     /// An `array`'s items.
     Items,
+    /// One of a `merge`'s generators.
+    Generator,
     /// A step defined by a custom generator; the name is also the spec field it descends into.
     Other(&'static str),
 }
@@ -91,6 +96,7 @@ impl GeneratorEdgeKind {
             GeneratorEdgeKind::Variable => "variable",
             GeneratorEdgeKind::Option => "option",
             GeneratorEdgeKind::Items => "items",
+            GeneratorEdgeKind::Generator => "generator",
             GeneratorEdgeKind::Other(kind) => kind,
         }
     }

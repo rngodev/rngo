@@ -78,6 +78,7 @@ impl Dialect {
                 Box::new(constant()),
                 Box::new(context()),
                 Box::new(function()),
+                Box::new(merge()),
                 Box::new(number()),
                 Box::new(object()),
                 Box::new(reference()),

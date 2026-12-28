@@ -2,7 +2,8 @@
 
 use crate::audit::signal::{SignalParser, SqlSignal};
 use crate::effect::generator::{
-    Array, Constant, Context, Function, GeneratorParser, Number, Object, Reference, Select, Str,
+    Array, Constant, Context, Function, GeneratorParser, Merge, Number, Object, Reference, Select,
+    Str,
 };
 use crate::proxy::channel::{Batch, ChannelParser, Exec, Stdout, Stream};
 use crate::proxy::format::{CsvFormat, FormatParser, SqlFormat, TemplateFormat};
@@ -25,6 +26,11 @@ pub fn context() -> impl GeneratorParser {
 /// The `function` generator parser.
 pub fn function() -> impl GeneratorParser {
     Function::parser()
+}
+
+/// The `merge` generator parser.
+pub fn merge() -> impl GeneratorParser {
+    Merge::parser()
 }
 
 /// The `number` generator parser.
