@@ -42,6 +42,15 @@ impl<T: Clone> InputPool<T> {
         self.items(effect).last().cloned()
     }
 
+    /// `effect`'s first input in push order for which `is_after` holds; `is_after` must be false
+    /// for a prefix of the inputs and true for the rest.
+    pub(super) fn first_after(&self, effect: &str, is_after: impl Fn(&T) -> bool) -> Option<T> {
+        let items = self.items(effect);
+        items
+            .get(items.partition_point(|item| !is_after(item)))
+            .cloned()
+    }
+
     /// All of `effect`'s inputs in push order; empty if it has none or isn't tracked.
     fn items(&self, effect: &str) -> &[T] {
         self.effects.get(effect).map(Vec::as_slice).unwrap_or(&[])
@@ -280,6 +289,7 @@ mod tests {
         pool.track("a", vec![2]);
         pool.push("a", 3);
         assert_eq!(pool.last("a"), Some(3));
+        assert_eq!(pool.first_after("a", |&item| item > 2), Some(3));
         assert_eq!(pool.remaining("a", "c"), 2);
     }
 

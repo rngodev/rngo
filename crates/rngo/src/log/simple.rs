@@ -154,8 +154,10 @@ impl LogReader for SimpleLog {
         self.state().inputs.last().cloned()
     }
 
-    fn last_for_effect(&self, key: &str) -> Option<Arc<Input>> {
-        self.state().pool(key).last(key)
+    fn next_for_effect(&self, key: &str, after_id: u64) -> Option<Arc<Input>> {
+        self.state()
+            .pool(key)
+            .first_after(key, |input| input.id > after_id)
     }
 
     fn random_for_effect(
@@ -362,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn last_for_effect_returns_most_recent_matching_effect() {
+    fn next_for_effect_returns_the_earliest_matching_input_after_the_id() {
         let log = SimpleLog::new();
 
         for (i, effect) in [(1, "a"), (2, "b"), (3, "a")] {
@@ -379,8 +381,10 @@ mod tests {
             .unwrap();
         }
 
-        assert_eq!(log.last_for_effect("a").unwrap().id, 3);
-        assert_eq!(log.last_for_effect("b").unwrap().id, 2);
-        assert!(log.last_for_effect("c").is_none());
+        assert_eq!(log.next_for_effect("a", 0).unwrap().id, 1);
+        assert_eq!(log.next_for_effect("a", 1).unwrap().id, 3);
+        assert!(log.next_for_effect("a", 3).is_none());
+        assert_eq!(log.next_for_effect("b", 0).unwrap().id, 2);
+        assert!(log.next_for_effect("c", 0).is_none());
     }
 }

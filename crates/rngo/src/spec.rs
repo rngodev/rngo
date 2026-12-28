@@ -364,8 +364,8 @@ pub struct Effect {
     /// When the effect ends, overriding its prototype's.
     pub end: Option<String>,
     /// The most inputs the effect produces, overriding its prototype's. With an `end` and no
-    /// `trigger`, the effect fires exactly this many times, spread across its window, which must
-    /// be at least this many milliseconds long.
+    /// `trigger`, the effect fires exactly this many times, spread across its window; in a window
+    /// shorter than this many milliseconds, several fire at the same timestamp.
     pub limit: Option<NonZeroU64>,
     /// What fires the effect. Without one, an effect with an `end` and a `limit` spreads its limit
     /// across its window, and any other fires about once a day (`hz(1, day)`).

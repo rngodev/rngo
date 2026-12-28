@@ -61,12 +61,12 @@ fn push_input(c: &mut Criterion) {
     group.finish();
 }
 
-fn last_for_effect(c: &mut Criterion) {
-    let mut group = c.benchmark_group("sqlite_log/last_for_effect");
+fn next_for_effect(c: &mut Criterion) {
+    let mut group = c.benchmark_group("sqlite_log/next_for_effect");
     for size in SIZES {
         let (_tmp, log) = filled(size);
         group.bench_function(BenchmarkId::from_parameter(size), |b| {
-            b.iter(|| black_box(log.last_for_effect("a")));
+            b.iter(|| black_box(log.next_for_effect("a", size / 2)));
         });
     }
     group.finish();
@@ -122,7 +122,7 @@ fn query(c: &mut Criterion) {
 criterion_group!(
     benches,
     push_input,
-    last_for_effect,
+    next_for_effect,
     random_for_effect,
     unique_for_effect,
     query
