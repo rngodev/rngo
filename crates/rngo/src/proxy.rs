@@ -88,6 +88,9 @@ impl Proxy {
                     return Err(error.into());
                 }
             };
+            // Log what the channel queued while sending, such as whether an `exec` command
+            // failed, before its outputs, so the log knows when it indexes them.
+            self.drain_outputs()?;
             for output in outputs {
                 self.log_writer
                     .push_output(output.into_output(channel_key, Some(input.id)))?;

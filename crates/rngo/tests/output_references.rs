@@ -415,3 +415,171 @@ fn a_reopened_log_notes_each_unreadable_output_once() {
     );
     assert_eq!(count(&log), json!(1));
 }
+
+/// The `exec` row the proxy logs for an input whose command exited with `exit_status`.
+fn exec_row(input_id: u64, exit_status: Option<i32>) -> Metadata {
+    Metadata::new("exec").input_id(input_id).data(json!({
+        "channel": "api",
+        "started_at": 0,
+        "ended_at": 0,
+        "exit_status": exit_status,
+    }))
+}
+
+/// Logs inputs 1 to 6 of effect `a`, each with a readable output, after an `exec` row that
+/// says the command of every odd one failed (one by exiting 1, one by a signal).
+fn log_half_failed(log: &(impl LogWriter + ?Sized)) {
+    for id in 1..=6u64 {
+        log.push_input(Input::new(id, "a", Timestamp::now(), json!(id)))
+            .unwrap();
+        let exit_status = match id {
+            1 | 5 => Some(1),
+            3 => None,
+            _ => Some(0),
+        };
+        log.push_metadata(exec_row(id, exit_status)).unwrap();
+        log.push_output(Output::new("api", Level::Info, "{}").input_id(id))
+            .unwrap();
+    }
+}
+
+/// Every input `log` can sample with a readable JSON output: all of a unique cursor's draws.
+fn sampleable(log: &dyn LogReader) -> HashSet<u64> {
+    let mut rng = Rng::from_seed("failed");
+    let filter = InputFilter::new().output(OutputParse::Json);
+    std::iter::from_fn(|| log.unique_for_effect("a", &filter, "cursor", &mut rng))
+        .map(|input| input.id)
+        .collect()
+}
+
+/// Tracks the output pool before anything is logged, so each output is indexed as it arrives.
+fn assert_failed_inputs_never_sampled(log: &(impl LogReader + LogWriter)) {
+    let filter = InputFilter::new().output(OutputParse::Json);
+    let mut rng = Rng::from_seed("tracked");
+    assert!(log.random_for_effect("a", &filter, &mut rng).is_none());
+
+    log_half_failed(log);
+
+    assert_eq!(sampleable(log), HashSet::from([2, 4, 6]));
+    for _ in 0..50 {
+        let id = log.random_for_effect("a", &filter, &mut rng).unwrap().id;
+        assert!(id.is_multiple_of(2), "sampled failed input {id}");
+    }
+}
+
+#[test]
+fn inputs_whose_command_failed_are_never_sampled() {
+    assert_failed_inputs_never_sampled(&SimpleLog::new());
+    let (_tmp, sqlite) = sqlite();
+    assert_failed_inputs_never_sampled(sqlite.as_ref());
+}
+
+#[test]
+fn a_pool_built_after_the_fact_leaves_out_failed_inputs() {
+    let simple = SimpleLog::new();
+    log_half_failed(&simple);
+    assert_eq!(sampleable(&simple), HashSet::from([2, 4, 6]));
+
+    let (_tmp, sqlite) = sqlite();
+    log_half_failed(sqlite.as_ref());
+    assert_eq!(sampleable(sqlite.as_ref()), HashSet::from([2, 4, 6]));
+}
+
+#[test]
+fn a_reopened_log_still_leaves_out_failed_inputs() {
+    let tmp = TempDir::new().unwrap();
+    {
+        let log = SqliteLog::in_dir(tmp.path()).unwrap();
+        log_half_failed(&log);
+    }
+    let log = SqliteLog::in_dir(tmp.path()).unwrap();
+    assert_eq!(sampleable(&log), HashSet::from([2, 4, 6]));
+}
+
+#[test]
+fn nothing_is_sampled_while_every_input_failed() {
+    let log = SimpleLog::new();
+    for id in 1..=3 {
+        log.push_input(Input::new(id, "a", Timestamp::now(), json!(id)))
+            .unwrap();
+        log.push_metadata(exec_row(id, Some(2))).unwrap();
+        log.push_output(Output::new("api", Level::Info, "{}").input_id(id))
+            .unwrap();
+    }
+    assert!(sampleable(&log).is_empty());
+}
+
+/// Through a real `exec` channel: each sign-in prints a session, and some then fail.
+#[test]
+#[cfg(unix)]
+fn an_eval_never_reuses_a_session_from_a_failed_sign_in() {
+    let spec = rngo::spec::from_value(json!({
+        "seed": 1,
+        "start": "2024-01-01",
+        "end": "2024-01-02",
+        "channels": { "api": { "transport": { "type": "exec" } } },
+        "effects": {
+            "sign_in": {
+                "channel": "api",
+                "trigger": "hz(1, hour)",
+                "generator": {
+                    "type": "select",
+                    "options": [
+                        { "generator": { "type": "constant", "value": "echo '{\"session\":\"ok\"}'" } },
+                        { "generator": { "type": "constant", "value": "echo '{\"session\":\"exited\"}'; exit 3" } },
+                        { "generator": { "type": "constant", "value": "echo '{\"session\":\"killed\"}'; kill -9 $$" } }
+                    ]
+                }
+            },
+            "action": {
+                "trigger": "hz(2, hour)",
+                "generator": {
+                    "type": "reference",
+                    "effect": "sign_in",
+                    "output": { "parse": "json" }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    let (_tmp, log) = sqlite();
+    let dialect = Dialect::primitive();
+    let simulation = dialect
+        .parse_simulation(&spec)
+        .unwrap()
+        .log_reader(log.clone())
+        .build()
+        .unwrap();
+    let mut proxy = dialect
+        .parse_proxy(&spec)
+        .unwrap()
+        .log_writer(log.clone())
+        .build()
+        .unwrap();
+
+    let mut sessions = HashSet::new();
+    for step in simulation {
+        if let Step::Input(input) = step.unwrap() {
+            if input.effect == "action" {
+                sessions.insert(
+                    input.data["output"]["session"]
+                        .as_str()
+                        .unwrap()
+                        .to_string(),
+                );
+            }
+            proxy.send(&input).unwrap();
+        }
+    }
+    proxy.finish().unwrap();
+
+    assert_eq!(sessions, HashSet::from(["ok".to_string()]));
+    let failed: i64 = log
+        .query(
+            "SELECT count(*) FROM metadata WHERE type = 'exec' AND (data ->> 'exit_status') IS NOT 0",
+        )
+        .unwrap()
+        .as_i64()
+        .unwrap();
+    assert!(failed > 0, "some sign-ins should have failed");
+}

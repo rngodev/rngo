@@ -49,6 +49,7 @@ Each release has a section named after its version. Changes that break existing 
 
 ### Fixed
 
+- A reference with `output` no longer samples an input whose `exec` command failed (exited non-zero or was killed by a signal), so a later action can't reuse, say, a session from a sign-in that printed one and then failed. The failed command's outputs are logged as before; join them to the input's `exec` metadata to tell them apart.
 - An effect triggered by another effect (`trigger: { type: effect, key }`) fires once for every input of that effect. It used to fire once when several of those inputs shared a timestamp, and not at all for an input at the very start of the simulation.
 - On Windows, an `exec`, `stream`, `batch` or hook command that starts with a quoted program path, such as `"C:\Program Files\tool.exe" --flag "value"`, no longer has its first and last quotes stripped by `cmd`.
 

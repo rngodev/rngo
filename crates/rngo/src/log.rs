@@ -98,6 +98,21 @@ pub(crate) fn readable(output: &Output, parse: OutputParse) -> Result<bool, Stri
         .map_err(|e| e.to_string())
 }
 
+/// The input `metadata` says failed to run, whose outputs no output pool takes: an `exec` row
+/// whose `exit_status` isn't 0. [`FAILED_INPUT_SQL`] says the same in SQL.
+pub(crate) fn failed_input(metadata: &Metadata) -> Option<u64> {
+    let exit_status = metadata
+        .data
+        .as_ref()
+        .and_then(|data| data.get("exit_status"));
+    (metadata.kind == "exec" && exit_status.and_then(Value::as_i64) != Some(0))
+        .then_some(metadata.input_id)
+        .flatten()
+}
+
+/// SQL true for a `metadata` row aliased `m` that [`failed_input`] reads as a failed input.
+pub(crate) const FAILED_INPUT_SQL: &str = "m.type = 'exec' AND (m.data ->> 'exit_status') IS NOT 0";
+
 /// The `unparsed_output` row for an output `parse` couldn't read.
 pub(crate) fn unparsed_output(
     effect: &str,

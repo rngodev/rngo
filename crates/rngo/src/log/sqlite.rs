@@ -3,13 +3,14 @@ use crate::effect::{EffectKey, Input};
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
 use crate::log::{
-    InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output,
+    FAILED_INPUT_SQL, InputFilter, LogReader, LogWriter, Metadata, failed_input, output_pool_key,
+    readable, unparsed_output,
 };
 use crate::{Level, LogError, Output, Rng};
 use jiff::Timestamp;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -104,6 +105,9 @@ struct State {
     pool: InputPool<u64>,
     /// For each effect, the parses its output pools are tracked for.
     output_parses: HashMap<String, Vec<OutputParse>>,
+    /// Inputs logged as failed to run since this log was opened, whose outputs no output pool
+    /// takes; a pool loaded from the file leaves out earlier ones with `FAILED_INPUT_SQL`.
+    failed: HashSet<u64>,
     failure: Option<LogError>,
 }
 
@@ -189,6 +193,7 @@ impl SqliteLog {
                 pending: 0,
                 pool: InputPool::default(),
                 output_parses: HashMap::new(),
+                failed: HashSet::new(),
                 failure: None,
             }),
         })
@@ -256,7 +261,7 @@ impl State {
         let Some(input_id) = output.input_id else {
             return Ok(());
         };
-        if self.output_parses.is_empty() {
+        if self.output_parses.is_empty() || self.failed.contains(&input_id) {
             return Ok(());
         }
         let effect: Option<String> = self
@@ -341,14 +346,17 @@ fn load_output(
     parse: OutputParse,
 ) -> Result<(), LogError> {
     let mut statement = connection
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT o.rowid, o.input_id, o.data, EXISTS (
                 SELECT 1 FROM metadata m WHERE m.type = 'unparsed_output'
                 AND m.output_id = o.rowid AND m.data ->> 'parse' = ?2
             )
             FROM outputs o JOIN inputs i ON i.id = o.input_id
-            WHERE i.effect = ?1 AND o.level != 'error' ORDER BY o.rowid",
-        )
+            WHERE i.effect = ?1 AND o.level != 'error' AND NOT EXISTS (
+                SELECT 1 FROM metadata m WHERE m.input_id = o.input_id AND {FAILED_INPUT_SQL}
+            )
+            ORDER BY o.rowid"
+        ))
         .sqlite()?;
     let rows = statement
         .query_map(rusqlite::params![effect, parse.as_str()], |row| {
@@ -514,6 +522,9 @@ impl LogWriter for SqliteLog {
         let mut state = self.state();
         state.check()?;
         insert_metadata(&state.connection, &metadata)?;
+        if let Some(input_id) = failed_input(&metadata) {
+            state.failed.insert(input_id);
+        }
         state.record()
     }
 
