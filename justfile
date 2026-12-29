@@ -26,6 +26,7 @@ memory *limits:
 
 schema:
     UPDATE_SCHEMA=1 cargo test -p rngo --features schema --test schema
+    UPDATE_SCHEMA=1 cargo test -p rngo-cli --test audit committed_schema_is_up_to_date
 
 check-examples:
     #!/usr/bin/env bash

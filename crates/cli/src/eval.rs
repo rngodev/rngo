@@ -1,8 +1,12 @@
 mod status;
 
 use console::style;
+use jiff::Timestamp;
 use rngo::signal::SignalOutcome;
-use rngo::{Dialect, LogWriter, Metadata, SqliteLog, Step, StopHandle, spec};
+use rngo::{
+    AuditBuilder, Dialect, LogWriter, Metadata, ProxyBuilder, SimulationBuilder, SqliteLog, Step,
+    StopHandle, spec,
+};
 use status::StatusWriter;
 use std::collections::HashMap;
 use std::error::Error;
@@ -150,7 +154,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         .parse_simulation(patched)
         .map_err(|e| in_scenario(e.into()))?;
 
-    let mut proxy_builder = dialect
+    let proxy_builder = dialect
         .parse_proxy(effective)
         .map_err(|e| in_scenario(e.into()))?;
 
@@ -172,151 +176,220 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
     sqlite_log.push_metadata(Metadata::new("run").data(serde_json::json!({
         "seed": patched.seed.unwrap_or(1),
         "scenarios": scenarios,
+        "started_at": Timestamp::now().as_millisecond(),
     })))?;
     sqlite_log.commit()?;
-    let simulation = simulation_builder
-        .log_reader(sqlite_log.clone())
-        .build()
-        .map_err(|e| in_scenario(e.into()))?;
-    let writer = Arc::new(StatusWriter::new(sqlite_log.clone()));
 
-    let flush_failure = Arc::new(Mutex::new(None));
-
-    if realtime {
-        let status = writer.clone();
-        let failure = flush_failure.clone();
-        proxy_builder = proxy_builder.realtime(true).on_wait(move |until| {
-            if let Err(error) = status.flush() {
-                failure
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get_or_insert(error);
-            }
-            status.wait(until);
-        });
+    let result = Run {
+        simulation_builder,
+        proxy_builder,
+        audit_builder,
+        eval_dir: &eval_dir,
+        limit,
+        realtime,
+        stop: &stop,
+        in_scenario: &in_scenario,
     }
+    .run(&sqlite_log);
 
-    let progress = writer.clone();
-    let built = proxy_builder
-        .log_writer(writer.clone())
-        .stop_handle(stop.clone())
-        .dir(&eval_dir)
-        .on_hook(move |message| {
-            progress.notice(
-                &style(format!("hook: {message}"))
-                    .dim()
-                    .for_stderr()
-                    .to_string(),
-            );
-        })
-        .build();
-    let mut proxy = match built {
-        Ok(proxy) => proxy,
-        Err(error) => {
-            sqlite_log.commit()?;
-            return Err(in_scenario(error.into()));
-        }
+    let logged = log_outcome(&sqlite_log, &result, &stop);
+    let passed = result?;
+    logged?;
+    Ok(passed)
+}
+
+/// Logs how the eval ended.
+fn log_outcome(
+    log: &SqliteLog,
+    result: &Result<bool, Box<dyn Error>>,
+    stop: &StopHandle,
+) -> Result<(), rngo::LogError> {
+    let status = match result {
+        Ok(true) => "passed",
+        // Even with an error, since interrupting a channel's command can make it fail.
+        _ if stop.is_stopped() => "stopped",
+        Ok(false) => "failed",
+        Err(_) => "errored",
     };
+    log.push_metadata(Metadata::new("outcome").data(serde_json::json!({
+        "status": status,
+        "error": result.as_ref().err().map(ToString::to_string),
+        "ended_at": Timestamp::now().as_millisecond(),
+    })))?;
+    log.commit()
+}
 
-    let mut failure: Option<Box<dyn Error>> = None;
-    let mut sent: u64 = 0;
+/// The part of an eval that runs once its log is open.
+struct Run<'a> {
+    simulation_builder: SimulationBuilder,
+    proxy_builder: ProxyBuilder,
+    audit_builder: AuditBuilder,
+    eval_dir: &'a Path,
+    limit: Option<u64>,
+    realtime: bool,
+    stop: &'a StopHandle,
+    /// Names the scenarios applied in an error that could come from them.
+    in_scenario: &'a dyn Fn(Box<dyn Error>) -> Box<dyn Error>,
+}
 
-    for item in simulation {
-        match item {
-            Ok(Step::Input(input)) => {
-                if let Err(error) = proxy.send(&input) {
-                    failure = Some(error.into());
+impl Run<'_> {
+    /// Simulates, then audits; returns whether everything passed.
+    fn run(self, sqlite_log: &Arc<SqliteLog>) -> Result<bool, Box<dyn Error>> {
+        let Run {
+            simulation_builder,
+            mut proxy_builder,
+            audit_builder,
+            eval_dir,
+            limit,
+            realtime,
+            stop,
+            in_scenario,
+        } = self;
+
+        let simulation = simulation_builder
+            .log_reader(sqlite_log.clone())
+            .build()
+            .map_err(|e| in_scenario(e.into()))?;
+        let writer = Arc::new(StatusWriter::new(sqlite_log.clone()));
+
+        let flush_failure = Arc::new(Mutex::new(None));
+
+        if realtime {
+            let status = writer.clone();
+            let failure = flush_failure.clone();
+            proxy_builder = proxy_builder.realtime(true).on_wait(move |until| {
+                if let Err(error) = status.flush() {
+                    failure
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(error);
                 }
-                sent += 1;
-            }
-            Ok(Step::Skipped(skipped)) => writer.push_metadata(skipped.into())?,
-            Ok(_) => {}
-            Err(error) => failure = Some(error.into()),
+                status.wait(until);
+            });
         }
-        if let Some(error) = flush_failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+
+        let progress = writer.clone();
+        let built = proxy_builder
+            .log_writer(writer.clone())
+            .stop_handle(stop.clone())
+            .dir(eval_dir)
+            .on_hook(move |message| {
+                progress.notice(
+                    &style(format!("hook: {message}"))
+                        .dim()
+                        .for_stderr()
+                        .to_string(),
+                );
+            })
+            .build();
+        let mut proxy = match built {
+            Ok(proxy) => proxy,
+            Err(error) => {
+                sqlite_log.commit()?;
+                return Err(in_scenario(error.into()));
+            }
+        };
+
+        let mut failure: Option<Box<dyn Error>> = None;
+        let mut sent: u64 = 0;
+
+        for item in simulation {
+            match item {
+                Ok(Step::Input(input)) => {
+                    if let Err(error) = proxy.send(&input) {
+                        failure = Some(error.into());
+                    }
+                    sent += 1;
+                }
+                Ok(Step::Skipped(skipped)) => writer.push_metadata(skipped.into())?,
+                Ok(_) => {}
+                Err(error) => failure = Some(error.into()),
+            }
+            if let Some(error) = flush_failure
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
+                failure.get_or_insert(error.into());
+            }
+            if failure.is_some() || stop.is_stopped() || limit.is_some_and(|limit| sent >= limit) {
+                break;
+            }
+        }
+
+        if let Err(error) = proxy.finish() {
             failure.get_or_insert(error.into());
         }
-        if failure.is_some() || stop.is_stopped() || limit.is_some_and(|limit| sent >= limit) {
-            break;
+        writer.finish();
+
+        let hook_report = proxy.hook_report().clone();
+        for hook in &hook_report.failed_hooks {
+            eprintln!(
+                "{} teardown hook `{}` of channel `{}` {}",
+                style("warning:").yellow().for_stderr(),
+                hook.hook,
+                hook.channel,
+                hook.message,
+            );
         }
-    }
+        for hook in &hook_report.skipped_hooks {
+            eprintln!(
+                "{} teardown hook `{}` of channel `{}` was skipped, since a hook it needs didn't succeed",
+                style("warning:").yellow().for_stderr(),
+                hook.hook,
+                hook.channel,
+            );
+        }
 
-    if let Err(error) = proxy.finish() {
-        failure.get_or_insert(error.into());
-    }
-    writer.finish();
+        if let Some(error) = failure {
+            sqlite_log.commit()?;
+            return Err(error);
+        }
 
-    let hook_report = proxy.hook_report().clone();
-    for hook in &hook_report.failed_hooks {
-        eprintln!(
-            "{} teardown hook `{}` of channel `{}` {}",
-            style("warning:").yellow().for_stderr(),
-            hook.hook,
-            hook.channel,
-            hook.message,
-        );
-    }
-    for hook in &hook_report.skipped_hooks {
-        eprintln!(
-            "{} teardown hook `{}` of channel `{}` was skipped, since a hook it needs didn't succeed",
-            style("warning:").yellow().for_stderr(),
-            hook.hook,
-            hook.channel,
-        );
-    }
+        let audit = audit_builder
+            .log(sqlite_log.clone())
+            .build()
+            .map_err(|e| in_scenario(e.into()))?;
 
-    if let Some(error) = failure {
+        let audit_report = audit.run()?;
         sqlite_log.commit()?;
-        return Err(error);
-    }
 
-    let audit = audit_builder
-        .log(sqlite_log.clone())
-        .build()
-        .map_err(|e| in_scenario(e.into()))?;
+        if !audit_report.outcomes.is_empty() {
+            println!();
+            println!("{}", style("Audit").bold());
 
-    let audit_report = audit.run()?;
-    sqlite_log.commit()?;
-
-    if !audit_report.outcomes.is_empty() {
-        println!();
-        println!("{}", style("Audit").bold());
-
-        for (key, outcome) in &audit_report.outcomes {
-            match outcome {
-                SignalOutcome::Error { error, .. } => {
-                    println!("{key}: error - {error}");
-                }
-                SignalOutcome::Success { value, eval, .. } => match eval {
-                    Some(eval) => {
-                        if eval.passed {
-                            println!("{key}: {value} (passed)");
-                        } else {
-                            let expectation = eval.expectation.clone();
-                            println!("{key}: {value} (failed - expected '{expectation}')");
-                        }
+            for (key, outcome) in &audit_report.outcomes {
+                match outcome {
+                    SignalOutcome::Error { error, .. } => {
+                        println!("{key}: error - {error}");
                     }
-                    None => println!("{key}: {value}"),
-                },
-                _ => {}
+                    SignalOutcome::Success { value, eval, .. } => match eval {
+                        Some(eval) => {
+                            if eval.passed {
+                                println!("{key}: {value} (passed)");
+                            } else {
+                                let expectation = eval.expectation.clone();
+                                println!("{key}: {value} (failed - expected '{expectation}')");
+                            }
+                        }
+                        None => println!("{key}: {value}"),
+                    },
+                    _ => {}
+                }
+            }
+
+            if audit_report.eval_count() > 0 {
+                println!("{} passed", audit_report.pass_count());
+                println!("{} failed", audit_report.fail_count());
+            }
+
+            if audit_report.error_count() > 0 {
+                println!("{} errored", audit_report.error_count());
             }
         }
 
-        if audit_report.eval_count() > 0 {
-            println!("{} passed", audit_report.pass_count());
-            println!("{} failed", audit_report.fail_count());
-        }
-
-        if audit_report.error_count() > 0 {
-            println!("{} errored", audit_report.error_count());
-        }
+        Ok(audit_report.passed() && !stop.is_stopped() && hook_report.exited_services.is_empty())
     }
-
-    Ok(audit_report.passed() && !stop.is_stopped() && hook_report.exited_services.is_empty())
 }
 
 /// Reads a YAML file that must hold a mapping, naming the file in any error.
