@@ -883,6 +883,7 @@ fn run_returns_false_when_a_signal_fails() {
 
     let passed = eval(Some(base), EvalOptions::default()).unwrap();
     assert!(!passed, "eval should fail when a signal's expect fails");
+    assert_eq!(logged_outcome(base), ("failed".into(), None));
 }
 
 #[test]
@@ -1499,6 +1500,7 @@ fn stopping_a_waiting_run_still_audits_it() {
     stopper.join().unwrap();
 
     assert!(!succeeded, "an interrupted eval reports failure");
+    assert_eq!(logged_outcome(base), ("stopped".into(), None));
 
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 
@@ -1720,17 +1722,29 @@ fn unknown_scenario_is_an_error() {
     );
 }
 
-/// The `run` rows of the last eval's log.
+/// The `run` rows of the last eval's log, without the time each started.
 fn logged_runs(base: &Path) -> Vec<serde_json::Value> {
-    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
-    let mut statement = connection
-        .prepare("SELECT data FROM metadata WHERE type = 'run'")
-        .unwrap();
-    statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .map(|data| serde_json::from_str(&data.unwrap()).unwrap())
-        .collect()
+    let mut runs = metadata_rows(base, "run");
+    for run in &mut runs {
+        let started_at = run.as_object_mut().unwrap().remove("started_at").unwrap();
+        let age = Timestamp::now().as_millisecond() - started_at.as_i64().unwrap();
+        assert!((0..60_000).contains(&age), "{age}");
+    }
+    runs
+}
+
+/// How the last eval ended: its status and error.
+fn logged_outcome(base: &Path) -> (String, Option<String>) {
+    let outcomes = metadata_rows(base, "outcome");
+    let [outcome] = outcomes.as_slice() else {
+        panic!("expected one outcome: {outcomes:?}");
+    };
+    let run = &metadata_rows(base, "run")[0];
+    assert!(outcome["ended_at"].as_i64() >= run["started_at"].as_i64());
+    (
+        outcome["status"].as_str().unwrap().to_string(),
+        outcome["error"].as_str().map(ToString::to_string),
+    )
 }
 
 #[test]
@@ -2061,6 +2075,10 @@ fn trigger_failing_mid_run_stops_with_an_error_and_keeps_the_log() {
     assert_eq!(
         inputs, 1,
         "the input logged before the failure should be kept"
+    );
+    assert_eq!(
+        logged_outcome(base),
+        ("errored".into(), Some(error.to_string()))
     );
 }
 
@@ -2394,12 +2412,17 @@ fn command(command: impl Into<String>) -> serde_json::Value {
 }
 
 fn hook_rows(base: &Path) -> Vec<serde_json::Value> {
+    metadata_rows(base, "hook")
+}
+
+/// The data of the last eval's metadata rows of type `kind`.
+fn metadata_rows(base: &Path, kind: &str) -> Vec<serde_json::Value> {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT data FROM metadata WHERE type = 'hook' ORDER BY rowid")
+        .prepare("SELECT data FROM metadata WHERE type = ?1 ORDER BY rowid")
         .unwrap();
     statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([kind], |row| row.get::<_, String>(0))
         .unwrap()
         .map(|data| serde_json::from_str(&data.unwrap()).unwrap())
         .collect()
@@ -2468,6 +2491,7 @@ fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
     assert!(error.contains("setup of channel `db` failed"), "{error}");
     assert!(error.contains("no database"), "{error}");
     assert_eq!(hook_rows(base)[0]["exit_status"], 1);
+    assert_eq!(logged_outcome(base), ("errored".into(), Some(error)));
 }
 
 #[cfg(unix)]
@@ -2499,6 +2523,7 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
         .unwrap();
     assert_eq!(service["stopped"], false);
     assert_eq!(service["exit_status"], 3);
+    assert_eq!(logged_outcome(base), ("failed".into(), None));
 }
 
 #[cfg(unix)]
@@ -2512,6 +2537,7 @@ fn a_failed_teardown_hook_does_not_fail_the_eval() {
     );
 
     assert!(eval(Some(base), EvalOptions::default()).unwrap());
+    assert_eq!(logged_outcome(base), ("passed".into(), None));
 }
 
 #[test]

@@ -8,7 +8,9 @@ Each release has a section named after its version. Changes that break existing 
 
 - **Several scenarios in one eval.** `rngo eval` takes `--scenario` more than once, so the amount of data and the environment can be chosen separately, e.g. `rngo eval --scenario small --scenario ci`. They apply in the order given, and the last one to change a field wins. One given again only applies at its last position.
 - **A seed for one eval.** `rngo eval --seed <n>` uses `n` instead of the seed in the spec or a scenario, and `--seed random` picks a new one, so a repeat run is unlikely to collide with an earlier one's data. The seed is printed to stderr; pass it back to make the same random choices again.
-- **What an eval ran with.** Every eval's log has one `run` row in its `metadata` table, `{ seed, scenarios }`: the seed it used, and the names of the scenarios applied in order, or an empty list if there were none. It's documented in the [log reference](https://rngo.dev/docs/reference/log).
+- **`rngo audit export`.** Prints the results of an eval as JSON, or as Markdown with `--format markdown`, e.g. for a GitHub job summary: how it ended, each signal's result, what failed and why, and how many inputs and outputs there were. It exports the last eval, or the one given to `--eval` by ID or path. The JSON follows the versioned schema in `schema/audit-export/`. See the [`rngo audit export` reference](https://rngo.dev/docs/cli/audit/export).
+- **How an eval ended.** Every eval that finishes, breaks or is stopped logs one `outcome` row in the `metadata` table, `{ status, error, ended_at }`, where `status` is `passed`, `failed`, `stopped` or `errored`.
+- **What an eval ran with.** Every eval's log has one `run` row in its `metadata` table, `{ seed, scenarios, started_at }`: the seed it used, the names of the scenarios applied in order, or an empty list if there were none, and when it started. It's documented in the [log reference](https://rngo.dev/docs/reference/log).
 - `SpecBuilder::scenarios` lists the scenarios a builder will apply, in order and without repeats.
 
 ### Changed

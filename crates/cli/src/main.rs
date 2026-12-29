@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 use rngo::StopHandle;
-use rngo_cli::{eval, init, report, skills};
+use rngo_cli::{audit, eval, init, report, skills};
+use std::io::Write;
 
 /// Simulate code usage, record everything and analyze the results
 #[derive(Parser)]
@@ -53,10 +54,31 @@ enum Commands {
         /// A spec file, a `.rngo` directory, or a directory containing `.rngo` (default: `./.rngo`)
         path: Option<std::path::PathBuf>,
     },
+    /// Work with the results of evals
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommands,
+    },
     /// Manage rngo agent skills
     Skills {
         #[command(subcommand)]
         command: SkillsCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum AuditCommands {
+    /// Print the results of an eval
+    ///
+    /// Reads the eval's log without changing it. Exits 0 if the results
+    /// were printed, even if the eval failed.
+    Export {
+        /// How to write the results
+        #[arg(long, value_enum, default_value_t)]
+        format: audit::Format,
+        /// The eval to export: its ID, or the path of its directory or `log.sqlite`
+        #[arg(long, default_value = "last")]
+        eval: std::path::PathBuf,
     },
 }
 
@@ -126,6 +148,16 @@ fn main() {
                 eprintln!();
                 print_error(e.as_ref());
                 std::process::exit(1);
+            }
+        },
+        Commands::Audit { command } => match command {
+            AuditCommands::Export { format, eval } => {
+                let printed = audit::export(std::path::Path::new("."), &eval, format)
+                    .and_then(|text| Ok(std::io::stdout().write_all(text.as_bytes())?));
+                if let Err(e) = printed {
+                    print_error(e.as_ref());
+                    std::process::exit(1);
+                }
             }
         },
         Commands::Skills { command } => match command {
