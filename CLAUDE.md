@@ -140,7 +140,7 @@ Named `signals` in the spec are checks run once, after the simulation completes,
 
 ### CEL & moments (`rngo/src/cel.rs`, `rngo/src/moment.rs`)
 
-`cel.rs` defines the spec's expression language: `CelContextExt` adds the functions and variables available to spec expressions (`with_time`, `with_hertz`, `with_strings`, `with_now`, `with_prototype`, `with_offset`), and `json_to_cel` converts JSON values into CEL values. It is used by clocks, `Function` generators, SQL signals, and `MomentParser`. `moment.rs` defines `Moment` (an absolute timestamp or an offset from now), used for simulation and effect `start`/`end`, plus `MomentParser`, which parses RFC 3339, `YYYY-MM-DD`, or CEL expressions into a `Moment`.
+`cel.rs` defines the spec's expression language: `CelContextExt` adds the functions and variables available to spec expressions (`with_time`, `with_hertz`, `with_strings`, `with_now`, `with_prototype`, `with_offset`), and `json_to_cel` converts JSON values into CEL values. It is used by clocks, `Function` generators, SQL signals, and `MomentParser`. `moment.rs` defines `Moment` (an absolute timestamp or an offset from now), used for simulation and effect `start`/`end`, plus `MomentParser`, which parses a date, a date and time, or a CEL expression that gives a time or duration into a `Moment`. A time with no offset is UTC unless a zone follows in brackets, which jiff's civil types ignore, so `parse_date` reads those as `Zoned`. A plain number is an error, since a mistyped date (`2024-13-01`) is valid CEL subtraction; a value that starts like a date gets jiff's reason instead of the CEL error. The CLI bundles the time zone database (`tzdb-bundle-always`) for systems without one; the library leaves that to its user.
 
 ### Log (`rngo/src/log.rs`)
 

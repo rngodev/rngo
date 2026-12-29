@@ -167,7 +167,9 @@ pub struct Spec {
     pub key: Option<String>,
     /// Seed for the run's random numbers; 1 when omitted.
     pub seed: Option<u64>,
-    /// Start of the default prototype: RFC 3339, `YYYY-MM-DD` or a CEL expression.
+    /// Start of the default prototype: a date (`2024-01-31`), a date and time
+    /// (`2024-01-31T10:00:00Z`, in UTC if it has no zone) or a CEL expression that gives a time
+    /// (`now - days(30)`).
     pub start: Option<String>,
     /// End of the default prototype, in the same forms as `start`.
     pub end: Option<String>,
@@ -321,9 +323,9 @@ impl Scenario {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct Prototype {
-    /// When its effects start.
+    /// When its effects start, in the same forms as the spec's `start`.
     pub start: Option<String>,
-    /// When its effects end.
+    /// When its effects end, in the same forms as the spec's `start`.
     pub end: Option<String>,
     /// The most inputs each of its effects produces.
     pub limit: Option<NonZeroU64>,
@@ -399,9 +401,9 @@ pub struct Effect {
     pub prototype: Option<String>,
     /// Key of the channel this effect's inputs are delivered to.
     pub channel: Option<String>,
-    /// When the effect starts, overriding its prototype's.
+    /// When the effect starts, overriding its prototype's; in the same forms as the spec's `start`.
     pub start: Option<String>,
-    /// When the effect ends, overriding its prototype's.
+    /// When the effect ends, overriding its prototype's; in the same forms as the spec's `start`.
     pub end: Option<String>,
     /// The most inputs the effect produces, overriding its prototype's. With an `end` and no
     /// `trigger`, the effect fires exactly this many times, spread across its window; in a window

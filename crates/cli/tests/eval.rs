@@ -1048,6 +1048,30 @@ fn dry_run_does_not_persist_or_run_channels() {
 }
 
 #[test]
+fn dry_run_reports_a_mistyped_date() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "start": "2024-13-01",
+            "effects": {
+                "ping": { "generator": { "type": "constant", "value": "x" } }
+            }
+        }),
+    );
+
+    let options = EvalOptions {
+        dry_run: true,
+        ..Default::default()
+    };
+    let error = eval(Some(base), options).unwrap_err().to_string();
+    let expected = "failed to parse `start`: \"2024-13-01\" isn't a valid date: ";
+    assert!(error.starts_with(expected), "{error}");
+}
+
+#[test]
 fn dry_run_returns_error_when_simulation_cannot_be_built() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
