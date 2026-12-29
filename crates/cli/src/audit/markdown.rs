@@ -1,9 +1,7 @@
 //! Writes an [`Export`] as GitHub-flavored Markdown.
 
-use super::{Capped, Export, SignalStatus, Status, cut};
+use super::{Capped, Export, SignalStatus, Status, cut, duration, value_text};
 use console::strip_ansi_codes;
-use jiff::Timestamp;
-use serde_json::Value;
 
 pub(super) fn render(export: &Export) -> String {
     let eval = &export.eval;
@@ -18,9 +16,8 @@ pub(super) fn render(export: &Export) -> String {
 
     let mut facts = vec![format!("- Eval: {}", escape(&eval.id))];
     if let Some(started_at) = &eval.started_at {
-        let took = eval.ended_at.as_ref().and_then(|end| took(started_at, end));
-        let took = took
-            .map(|took| format!(", took {took}"))
+        let took = duration(eval)
+            .map(|seconds| format!(", took {}", took(seconds)))
             .unwrap_or_default();
         facts.push(format!("- Started: {started_at}{took}"));
     }
@@ -54,10 +51,9 @@ pub(super) fn render(export: &Export) -> String {
                 SignalStatus::Errored => "**errored**",
                 SignalStatus::Unchecked => "",
             };
-            let value = match (&signal.error, &signal.value) {
-                (Some(error), _) => escape(&cut(error)),
-                (None, Value::String(value)) => escape(&cut(value)),
-                (None, value) => escape(&cut(&value.to_string())),
+            let value = match &signal.error {
+                Some(error) => escape(&cut(error)),
+                None => escape(&cut(&value_text(&signal.value))),
             };
             let expectation = signal.expectation.as_deref().unwrap_or_default();
             vec![
@@ -176,11 +172,9 @@ fn lines(list: &Capped<String>, last: bool) -> String {
     lines.join("<br>")
 }
 
-/// How long it took from `start` to `end`, to the tenth of a second.
-fn took(start: &str, end: &str) -> Option<String> {
-    let (start, end): (Timestamp, Timestamp) = (start.parse().ok()?, end.parse().ok()?);
-    let seconds = end.duration_since(start).as_secs_f64();
-    Some(if seconds < 60.0 {
+/// `seconds` as people read it, to the tenth of a second.
+fn took(seconds: f64) -> String {
+    if seconds < 60.0 {
         format!("{seconds:.1}s")
     } else {
         format!(
@@ -188,7 +182,7 @@ fn took(start: &str, end: &str) -> Option<String> {
             (seconds / 60.0).floor(),
             (seconds % 60.0).floor()
         )
-    })
+    }
 }
 
 /// `text` as it should read inside a table cell, with nothing in it taken as Markdown or HTML.
@@ -227,9 +221,8 @@ mod tests {
 
     #[test]
     fn took_reads_as_minutes_past_the_first() {
-        let took = |end| took("2024-01-01T00:00:00Z", end).unwrap();
-        assert_eq!(took("2024-01-01T00:00:01.25Z"), "1.2s");
-        assert_eq!(took("2024-01-01T00:02:59.9Z"), "2m 59s");
+        assert_eq!(took(1.25), "1.2s");
+        assert_eq!(took(179.9), "2m 59s");
     }
 
     #[test]
