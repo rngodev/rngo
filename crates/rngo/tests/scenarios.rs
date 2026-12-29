@@ -146,6 +146,86 @@ fn an_unknown_scenario_is_an_error_naming_it() {
     assert!(error.contains("no scenario \"nope\""), "{error}");
 }
 
+/// Applies `names` to the spec with the scenarios `a` and `b`.
+fn combined(a: Value, b: Value, names: &[&str]) -> Result<Spec, rngo::ParseErrors> {
+    let mut value = spec(merge(json!({})));
+    value["scenarios"] = json!({ "a": merge(a), "b": merge(b) });
+    names
+        .iter()
+        .fold(Spec::builder(value), |builder, name| {
+            builder.scenario(*name)
+        })
+        .build()
+}
+
+#[test]
+fn several_scenarios_apply_in_order_and_the_last_wins() {
+    let a = json!({ "seed": 7, "prototypes": { "p": { "limit": 3 } } });
+    let b = json!({ "seed": 8, "start": "2024-01-20" });
+
+    for (names, seed) in [
+        (&["a", "b"][..], 8),
+        (&["b", "a"], 7),
+        (&["a", "b", "a"], 7),
+        (&["a", "a", "b"], 8),
+    ] {
+        let spec = combined(a.clone(), b.clone(), names).unwrap();
+        assert_eq!(spec.seed, Some(seed), "{names:?}");
+        assert_eq!(spec.prototypes["p"].limit.unwrap().get(), 3);
+        assert_eq!(spec.start.as_deref(), Some("2024-01-20"));
+        assert!(spec.scenarios.is_empty());
+    }
+}
+
+#[test]
+fn a_repeated_scenario_has_the_effect_of_one() {
+    let patch = json!({
+        "channels": { "db": { "transport": { "type": "exec", "extra": { "x": null } } } }
+    });
+    let once = combined(patch.clone(), json!({}), &["a"]).unwrap();
+    let twice = combined(patch, json!({}), &["a", "a"]).unwrap();
+
+    assert_eq!(
+        serde_json::to_value(&once).unwrap(),
+        serde_json::to_value(&twice).unwrap()
+    );
+}
+
+#[test]
+fn a_builder_lists_its_scenarios_without_repeats() {
+    let builder = Spec::builder(json!({}))
+        .scenario("a")
+        .scenario("b")
+        .scenario("a");
+
+    assert_eq!(builder.scenarios(), ["b", "a"]);
+}
+
+#[test]
+fn every_unknown_scenario_is_reported() {
+    let errors = combined(json!({}), json!({}), &["nope", "a", "nah", "nope"]).unwrap_err();
+
+    let messages: Vec<_> = errors.iter().map(ToString::to_string).collect();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("no scenario \"nah\""));
+    assert!(messages[1].contains("no scenario \"nope\""));
+}
+
+#[test]
+fn scenarios_that_clash_name_the_one_that_failed_and_those_before_it() {
+    let remove = json!({ "effects": { "pong": null } });
+    let change = json!({ "effects": { "pong": { "limit": 1 } } });
+
+    combined(remove.clone(), change.clone(), &["b", "a"]).unwrap();
+    let error = combined(remove, change, &["a", "b"])
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("scenarios.b.value.effects.pong"), "{error}");
+    assert!(error.contains("missing field `generator`"), "{error}");
+    assert!(error.contains("(after applying scenario `a`)"), "{error}");
+}
+
 #[test]
 fn mistakes_in_a_scenarios_value_are_reported_at_their_path() {
     for (value, path, message) in [

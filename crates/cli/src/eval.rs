@@ -2,7 +2,7 @@ mod status;
 
 use console::style;
 use rngo::signal::SignalOutcome;
-use rngo::{Dialect, LogWriter, SqliteLog, Step, StopHandle, spec};
+use rngo::{Dialect, LogWriter, Metadata, SqliteLog, Step, StopHandle, spec};
 use status::StatusWriter;
 use std::collections::HashMap;
 use std::error::Error;
@@ -20,24 +20,34 @@ pub struct EvalOptions {
     pub dry_run: bool,
     /// Cap on the number of inputs produced.
     pub limit: Option<u64>,
-    /// Name of the scenario to apply to the spec.
-    pub scenario: Option<String>,
+    /// Names of the scenarios to apply to the spec, in order.
+    pub scenarios: Vec<String>,
     /// Wait for each input's timestamp before sending it instead of sending right away.
     pub realtime: bool,
     /// Stops the eval early; it then finishes and audits what was logged.
     pub stop: StopHandle,
 }
 
-/// An error found with a scenario applied, so the error can say which scenario.
+/// An error found with scenarios applied, so the error can say which.
 #[derive(Debug)]
 pub struct InScenario {
-    pub name: String,
+    /// At least one, in the order they were applied.
+    pub names: Vec<String>,
     pub source: Box<dyn Error>,
+}
+
+impl InScenario {
+    /// The line that introduces the error, without its colon.
+    pub(crate) fn heading(&self) -> String {
+        let names: Vec<_> = self.names.iter().map(|name| format!("`{name}`")).collect();
+        let plural = if names.len() == 1 { "" } else { "s" };
+        format!("with scenario{plural} {} applied", names.join(", "))
+    }
 }
 
 impl std::fmt::Display for InScenario {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "with scenario `{}` applied:\n{}", self.name, self.source)
+        write!(f, "{}:\n{}", self.heading(), self.source)
     }
 }
 
@@ -53,7 +63,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         stdout,
         dry_run,
         limit,
-        scenario,
+        scenarios,
         realtime,
         stop,
     } = options;
@@ -69,18 +79,21 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
 
     let dialect = Dialect::primitive();
 
-    let scenario_spec = scenario
-        .as_deref()
-        .map(|name| spec::Spec::builder(value).scenario(name).build())
+    let spec_builder = scenarios
+        .into_iter()
+        .fold(spec::Spec::builder(value), spec::SpecBuilder::scenario);
+    let scenarios = spec_builder.scenarios().to_vec();
+    let scenario_spec = (!scenarios.is_empty())
+        .then(|| spec_builder.build())
         .transpose()?;
     let in_scenario = |error: Box<dyn Error>| -> Box<dyn Error> {
-        match &scenario {
-            Some(name) => Box::new(InScenario {
-                name: name.clone(),
-                source: error,
-            }),
-            None => error,
+        if scenarios.is_empty() {
+            return error;
         }
+        Box::new(InScenario {
+            names: scenarios.clone(),
+            source: error,
+        })
     };
     let patched = scenario_spec.as_ref().unwrap_or(&spec);
 
@@ -111,6 +124,10 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
     let eval_dir = prepare_eval_dir(&rngo_dir, &spec, rewritten)?;
 
     let sqlite_log = Arc::new(SqliteLog::in_dir(&eval_dir)?);
+    sqlite_log.push_metadata(
+        Metadata::new("scenarios").data(serde_json::json!({ "names": scenarios })),
+    )?;
+    sqlite_log.commit()?;
     let simulation = simulation_builder
         .log_reader(sqlite_log.clone())
         .build()

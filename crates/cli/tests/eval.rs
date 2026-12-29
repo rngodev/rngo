@@ -1615,7 +1615,7 @@ fn a_scenario_patches_the_spec_and_records_the_rewritten_spec() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("later".into()),
+            scenarios: vec!["later".into()],
             ..Default::default()
         },
     )
@@ -1654,7 +1654,7 @@ fn printed_dry_run_error(base: &Path, scenario: Option<&str>) -> String {
     let error = eval(
         Some(base),
         EvalOptions {
-            scenario: scenario.map(Into::into),
+            scenarios: scenario.into_iter().map(Into::into).collect(),
             dry_run: true,
             ..Default::default()
         },
@@ -1707,7 +1707,7 @@ fn unknown_scenario_is_an_error() {
     let error = eval(
         Some(base),
         EvalOptions {
-            scenario: Some("nope".into()),
+            scenarios: vec!["nope".into()],
             dry_run: true,
             ..Default::default()
         },
@@ -1718,6 +1718,92 @@ fn unknown_scenario_is_an_error() {
             .to_string()
             .contains("the spec defines no scenario \"nope\"")
     );
+}
+
+/// The `scenarios` rows of the last eval's log.
+fn logged_scenarios(base: &Path) -> Vec<serde_json::Value> {
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT data FROM metadata WHERE type = 'scenarios'")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|data| serde_json::from_str(&data.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn several_scenarios_apply_in_order_and_are_logged_without_repeats() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+    write_scenario(
+        base,
+        "latest",
+        json!({ "seed": 7, "prototypes": { "late": { "start": "2024-01-10" } } }),
+    );
+    let run = |names: &[&str]| {
+        eval(
+            Some(base),
+            EvalOptions {
+                scenarios: names.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rewritten: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(base.join(".rngo/evals/last/spec.rewritten.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rewritten["seed"], 7);
+        rewritten["prototypes"]["late"]["start"].clone()
+    };
+
+    assert_eq!(run(&["later", "latest"]), "2024-01-10");
+    assert_eq!(
+        logged_scenarios(base),
+        [json!({ "names": ["later", "latest"] })]
+    );
+    assert_eq!(run(&["later", "latest", "later"]), "2024-01-09");
+    assert_eq!(
+        logged_scenarios(base),
+        [json!({ "names": ["latest", "later"] })]
+    );
+}
+
+#[test]
+fn an_eval_without_scenarios_logs_an_empty_list() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+
+    eval(Some(base), EvalOptions::default()).unwrap();
+
+    assert_eq!(logged_scenarios(base), [json!({ "names": [] })]);
+}
+
+#[test]
+fn an_eval_whose_setup_fails_still_logs_its_scenarios() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(base, json!({}));
+    write_scenario(
+        base,
+        "broken",
+        json!({ "channels": { "db": { "hooks": { "fail": hook("setup", command("exit 3")) } } } }),
+    );
+
+    eval(
+        Some(base),
+        EvalOptions {
+            scenarios: vec!["broken".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(logged_scenarios(base), [json!({ "names": ["broken"] })]);
 }
 
 #[test]
@@ -2344,7 +2430,7 @@ fn a_scenario_can_clear_a_channels_setup() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("ci".into()),
+            scenarios: vec!["ci".into()],
             ..Default::default()
         },
     )
@@ -2381,7 +2467,7 @@ fn a_scenario_changes_signals() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("ci".into()),
+            scenarios: vec!["ci".into()],
             ..Default::default()
         },
     )
@@ -2462,19 +2548,19 @@ fn a_parse_or_build_error_under_a_scenario_names_it() {
         let base = tmp.path();
         write_prototype_fixture(base);
         write_scenario(base, "ci", patch);
-        let run = |scenario: Option<String>| {
+        let run = |scenarios: Vec<String>| {
             eval(
                 Some(base),
                 EvalOptions {
-                    scenario,
+                    scenarios,
                     dry_run: true,
                     ..Default::default()
                 },
             )
         };
 
-        assert!(run(None).unwrap());
-        let error = run(Some("ci".into())).unwrap_err().to_string();
+        assert!(run(vec![]).unwrap());
+        let error = run(vec!["ci".into()]).unwrap_err().to_string();
         assert!(error.contains("scenario `ci`"), "{error}");
         assert!(error.contains(field), "{error}");
     }
@@ -2498,7 +2584,7 @@ fn stdout_keeps_the_format_a_scenario_sets_and_runs_no_setup() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("ci".into()),
+            scenarios: vec!["ci".into()],
             stdout: true,
             ..Default::default()
         },

@@ -17,18 +17,25 @@ pub fn from_value(value: Value) -> Result<Spec, ParseErrors> {
     Spec::builder(value).build()
 }
 
-/// Builds a [`Spec`] from its JSON form, with one of its scenarios applied if asked.
+/// Builds a [`Spec`] from its JSON form, with any of its scenarios applied if asked.
 #[derive(Clone, Debug)]
 pub struct SpecBuilder {
     value: Value,
-    scenario: Option<String>,
+    scenarios: Vec<String>,
 }
 
 impl SpecBuilder {
-    /// Applies the scenario `name` to the spec, which is then built with no `scenarios`.
+    /// Applies the scenario `name` to the spec, after any already given; the spec is then built with no `scenarios`. A name given again only applies at its last position.
     pub fn scenario(mut self, name: impl Into<String>) -> Self {
-        self.scenario = Some(name.into());
+        let name = name.into();
+        self.scenarios.retain(|given| *given != name);
+        self.scenarios.push(name);
         self
+    }
+
+    /// The names of the scenarios to apply, in order and without repeats.
+    pub fn scenarios(&self) -> &[String] {
+        &self.scenarios
     }
 
     /// Errors if the spec's `version` isn't supported, or if the spec isn't valid on its own and with each of its scenarios.
@@ -38,17 +45,14 @@ impl SpecBuilder {
         let spec = parse_strict(self.value)?;
         let errors: ParseErrors = spec
             .scenarios
-            .keys()
-            .filter_map(|name| apply_scenario(&spec, name).err())
+            .iter()
+            .filter_map(|(name, scenario)| apply_scenario(&spec, name, scenario).err())
             .flatten()
             .collect();
         if !errors.is_empty() {
             return Err(errors);
         }
-        match self.scenario {
-            Some(name) => apply_scenario(&spec, &name),
-            None => Ok(spec),
-        }
+        apply_scenarios(spec, &self.scenarios)
     }
 }
 
@@ -191,20 +195,56 @@ impl Spec {
     pub fn builder(value: Value) -> SpecBuilder {
         SpecBuilder {
             value,
-            scenario: None,
+            scenarios: vec![],
         }
     }
 }
 
-/// Returns `spec` with its scenario `name` applied and no `scenarios` left; errors if it doesn't define the scenario or isn't valid with it.
-fn apply_scenario(spec: &Spec, name: &str) -> Result<Spec, ParseErrors> {
-    let Some(scenario) = spec.scenarios.get(name) else {
-        return Err(
+/// Returns `spec` with its scenarios `names` applied in order; errors if it doesn't define one or isn't valid with them combined. Each must already be valid on its own, so an error past the first scenario names those applied before it.
+fn apply_scenarios(spec: Spec, names: &[String]) -> Result<Spec, ParseErrors> {
+    let unknown: ParseErrors = names
+        .iter()
+        .filter(|name| !spec.scenarios.contains_key(*name))
+        .map(|name| {
             ParseError::invalid(format!("the spec defines no scenario \"{name}\""))
                 .at(["scenarios"])
-                .into(),
-        );
-    };
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(unknown);
+    }
+
+    let scenarios = spec.scenarios.clone();
+    let mut patched = spec;
+    for (index, name) in names.iter().enumerate() {
+        patched = apply_scenario(&patched, name, &scenarios[name])
+            .map_err(|errors| after_scenarios(errors, &names[..index]))?;
+    }
+    Ok(patched)
+}
+
+/// Says in each of `errors` that the scenarios `earlier` were applied first, if there are any.
+fn after_scenarios(errors: ParseErrors, earlier: &[String]) -> ParseErrors {
+    if earlier.is_empty() {
+        return errors;
+    }
+    let names: Vec<_> = earlier.iter().map(|name| format!("`{name}`")).collect();
+    let plural = if earlier.len() == 1 { "" } else { "s" };
+    let names = names.join(", ");
+    errors
+        .into_iter()
+        .map(|error| {
+            ParseError::invalid(format!(
+                "{} (after applying scenario{plural} {names})",
+                error.message()
+            ))
+            .at(error.path().to_vec())
+        })
+        .collect()
+}
+
+/// Returns `spec` with `scenario`, named `name`, applied and no `scenarios` left; errors if it isn't valid with it.
+fn apply_scenario(spec: &Spec, name: &str, scenario: &Scenario) -> Result<Spec, ParseErrors> {
     let Scenario::Merge { value: patch } = scenario;
     for key in ["version", "scenarios"] {
         if patch.contains_key(key) {

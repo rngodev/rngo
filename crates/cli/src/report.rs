@@ -6,15 +6,12 @@ use std::error::Error;
 
 /// Formats `error` for the terminal, one line or more, each ending in a newline. Each error in a
 /// [`ParseErrors`] or [`BuildErrors`] gets its own `error: ` line, and any further lines of an error
-/// are indented under its first. An error found with a scenario applied starts with a line naming
-/// the scenario, and its errors are indented under it.
+/// are indented under its first. An error found with scenarios applied starts with a line naming
+/// them, and its errors are indented under it.
 pub fn format_error(error: &(dyn Error + 'static)) -> String {
     let mut out = String::new();
     if let Some(in_scenario) = error.downcast_ref::<InScenario>() {
-        out.push_str(&format!(
-            "error: with scenario `{}` applied:\n",
-            in_scenario.name
-        ));
+        out.push_str(&format!("error: {}:\n", in_scenario.heading()));
         for message in messages(in_scenario.source.as_ref()) {
             out.push_str(&format!("  {}\n", indent(&message, "    ")));
         }
@@ -80,7 +77,7 @@ mod tests {
     #[test]
     fn indents_a_scenarios_errors_under_its_name() {
         let error = InScenario {
-            name: "ci".into(),
+            names: vec!["ci".into()],
             source: Box::new(two_errors()),
         };
         assert_eq!(
@@ -88,6 +85,18 @@ mod tests {
             "error: with scenario `ci` applied:\n\
              \x20 failed to parse `a`: bad expression\n      a +\n        ^\n\
              \x20 failed to parse `b`: second\n"
+        );
+    }
+
+    #[test]
+    fn names_every_scenario_applied() {
+        let error = InScenario {
+            names: vec!["small".into(), "ci".into()],
+            source: "broken".into(),
+        };
+        assert_eq!(
+            format_error(&error),
+            "error: with scenarios `small`, `ci` applied:\n  broken\n"
         );
     }
 }
