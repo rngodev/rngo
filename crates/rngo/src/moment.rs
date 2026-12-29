@@ -2,9 +2,9 @@ use crate::cel::CelContextExt;
 use crate::effect::prototype::Prototype;
 use crate::error::{ParseError, ParseErrors};
 use cel::{Context, Program, Value};
-use jiff::civil::Date;
+use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, Zoned};
 
 /// Adds `delta` to `timestamp`, clamping to the earliest or latest representable instant instead of overflowing.
 pub(crate) fn offset_timestamp(timestamp: Timestamp, delta: SignedDuration) -> Timestamp {
@@ -59,62 +59,96 @@ impl<'a> MomentParser<'a> {
         self
     }
 
+    /// Parses `expr`: a date, a date and time (in UTC unless it has an offset or a named time zone),
+    /// or a CEL expression that gives a time or a duration from now. Errors are at `field_name`.
     pub fn parse(&self, field_name: &str, expr: &str) -> Result<Moment, ParseErrors> {
-        if let Ok(timestamp) = expr.parse::<Timestamp>() {
-            return Ok(Moment::Absolute(timestamp));
-        }
+        let invalid = |message: String| -> ParseErrors {
+            ParseError::invalid(message)
+                .at([field_name.to_string()])
+                .into()
+        };
+        let invalid_date = |reason: jiff::Error| {
+            invalid(format!(
+                "\"{expr}\" isn't a valid date: {reason}; {field_name} must be {FORMS}"
+            ))
+        };
 
-        if let Ok(date) = expr.parse::<Date>()
-            && let Ok(zoned) = date.to_zoned(TimeZone::UTC)
-        {
-            return Ok(Moment::Absolute(zoned.timestamp()));
+        match parse_date(expr) {
+            Some(Ok(timestamp)) => return Ok(Moment::Absolute(timestamp)),
+            Some(Err(reason)) => return Err(invalid_date(reason)),
+            None => {}
         }
 
         let now = Timestamp::now();
-        let mut context = Context::default();
-        context.with_time().with_now(now);
+        let result = self.evaluate(field_name, expr, now);
+        if !matches!(result, Ok(Value::Timestamp(_) | Value::Duration(_)))
+            && let Some(reason) = mistyped_date(expr)
+        {
+            return Err(invalid_date(reason));
+        }
 
-        if let Some(prototype) = self.prototype {
-            context.with_prototype(prototype.start, prototype.end);
-        };
-
-        let program = Program::compile(expr).map_err(|e| {
-            vec![
-                ParseError::invalid(format!(
-                    "could not compile {} expression: {}",
-                    field_name, e
-                ))
-                .at([field_name.to_string()]),
-            ]
-        })?;
-
-        let value = program.execute(&context).map_err(|e| {
-            vec![
-                ParseError::invalid(format!(
-                    "could not execute {} expression: {}",
-                    field_name, e
-                ))
-                .at([field_name.to_string()]),
-            ]
-        })?;
-
-        let result_secs = match value {
-            Value::Int(i) => i,
-            Value::UInt(ui) => ui as i64,
-            Value::Float(f) => f.round() as i64,
+        let result_secs = match result.map_err(invalid)? {
             Value::Timestamp(dt) => dt.timestamp(),
             Value::Duration(d) => now.as_second().saturating_add(d.num_seconds()),
-            _ => {
-                return Err(ParseError::invalid(format!(
-                        "{} expression must evaluate to a number or timestamp (seconds relative to now)",
-                        field_name
-                    )).at([field_name.to_string()]).into());
+            Value::Int(_) | Value::UInt(_) | Value::Float(_) => {
+                return Err(invalid(format!(
+                    "{field_name} is a plain number; it must be {FORMS}"
+                )));
             }
+            _ => return Err(invalid(format!("{field_name} must be {FORMS}"))),
         };
 
         Ok(Moment::Relative(SignedDuration::from_secs(
             result_secs.saturating_sub(now.as_second()),
         )))
+    }
+
+    /// The value of the CEL expression `expr`, or why it has none.
+    fn evaluate(&self, field_name: &str, expr: &str, now: Timestamp) -> Result<Value, String> {
+        let mut context = Context::default();
+        context.with_time().with_now(now);
+        if let Some(prototype) = self.prototype {
+            context.with_prototype(prototype.start, prototype.end);
+        };
+        Program::compile(expr)
+            .map_err(|e| format!("could not compile {field_name} expression: {e}"))?
+            .execute(&context)
+            .map_err(|e| format!("could not execute {field_name} expression: {e}"))
+    }
+}
+
+/// What a `start` or `end` can be, for error messages.
+const FORMS: &str = "a date such as `2024-01-31`, a date and time such as `2024-01-31T10:00:00Z`, \
+                     or an expression that gives a time, such as `now - days(30)`";
+
+/// The instant `text` stands for if it reads as a date or a date and time, or an error if its named
+/// time zone can't be used.
+fn parse_date(text: &str) -> Option<Result<Timestamp, jiff::Error>> {
+    if let Ok(timestamp) = text.parse::<Timestamp>() {
+        return Some(Ok(timestamp));
+    }
+    let civil = text.parse::<DateTime>().ok()?;
+    // `DateTime` ignores a named time zone, even one that doesn't exist.
+    let zoned = if text.contains('[') {
+        text.parse::<Zoned>()
+    } else {
+        civil.to_zoned(TimeZone::UTC)
+    };
+    Some(zoned.map(|zoned| zoned.timestamp()))
+}
+
+/// Why `text` isn't a date, if it starts like one: with a year and a separator, or eight digits.
+fn mistyped_date(text: &str) -> Option<jiff::Error> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let separator = matches!(text.as_bytes().get(digits), Some(b'-' | b'/'));
+    if !(digits == 4 && separator || digits == 8) {
+        return None;
+    }
+    // `DateTime` rejects any time in UTC, so its reason would be wrong for one.
+    if text.contains(['Z', 'z']) {
+        text.parse::<Timestamp>().err()
+    } else {
+        text.parse::<DateTime>().err()
     }
 }
 
@@ -195,20 +229,6 @@ mod tests {
         assert!(
             matches!(moment, Moment::Relative(d) if (target - after..=target - before).contains(&d.as_secs()))
         );
-
-        // timestamp methods work on prototype bounds
-        assert!(matches!(
-            parser
-                .parse("field", "prototype.start.getFullYear()")
-                .unwrap(),
-            Moment::Relative(_)
-        ));
-        assert!(matches!(
-            parser
-                .parse("field", "prototype.end.getDayOfYear()")
-                .unwrap(),
-            Moment::Relative(_)
-        ));
     }
 
     #[test]
@@ -236,5 +256,85 @@ mod tests {
         let errs = parse("true").unwrap_err();
         assert_eq!(errs[0].path(), ["field"]);
         assert!(errs[0].message().contains("field"));
+    }
+
+    #[test]
+    fn a_time_is_utc_unless_it_has_a_zone() {
+        for (text, expected) in [
+            ("20240101", "2024-01-01T00:00:00Z"),
+            ("2024-01-01 10:00", "2024-01-01T10:00:00Z"),
+            ("2024-01-01T10:00", "2024-01-01T10:00:00Z"),
+            ("2024-01-01T10:00:00", "2024-01-01T10:00:00Z"),
+            ("2024-01-01T10:00:00+02:00", "2024-01-01T08:00:00Z"),
+            ("2024-01-01T10:00[America/New_York]", "2024-01-01T15:00:00Z"),
+            ("2024-01-01[America/New_York]", "2024-01-01T05:00:00Z"),
+            // Clocks skip from 02:00 to 03:00 that day, so this is as long after 02:00.
+            ("2024-03-10T02:30[America/New_York]", "2024-03-10T07:30:00Z"),
+        ] {
+            let expected = expected.parse::<Timestamp>().unwrap();
+            let moment = parse(text).unwrap();
+            assert!(
+                matches!(moment, Moment::Absolute(at) if at == expected),
+                "{text}: {moment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mistyped_date_says_what_is_wrong() {
+        for (text, reason) in [
+            ("2024-13-01", "month"),
+            ("20241301", "month"),
+            ("2024-02-30", "day"),
+            ("2024-1-5", "month"),
+            ("2024/01/01", "month"),
+            ("2024-01", "month"),
+            ("2024-01-01T25:00:00Z", "hour"),
+            ("2024-01-01T25:00", "hour"),
+            ("2024-01-01 10:00 PM", "PM"),
+            ("2024-01-01T10:00:00Z PM", "PM"),
+            ("2024-01-01T10:00[Nope/Zone]", "Nope/Zone"),
+        ] {
+            let errors = parse(text).unwrap_err();
+            assert_eq!(errors[0].path(), ["field"]);
+            let message = errors[0].message();
+            let (start, rest) = message.split_once(": ").unwrap();
+            assert_eq!(start, format!("\"{text}\" isn't a valid date"));
+            assert!(rest.contains(reason), "{message}");
+            assert!(message.ends_with(FORMS), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_plain_number_is_an_error() {
+        let start = "2024-01-01T00:00:00Z".parse().unwrap();
+        let prototype = Prototype {
+            start: Some(start),
+            ..Prototype::default()
+        };
+        let parser = Moment::parser().prototype(&prototype);
+        for text in [
+            "5",
+            "1704067200",
+            "1.5",
+            "1 + 1",
+            "prototype.start.getFullYear()",
+        ] {
+            let errors = parser.parse("field", text).unwrap_err();
+            let expected = format!("field is a plain number; it must be {FORMS}");
+            assert_eq!(errors[0].message(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn expressions_that_give_a_time_or_duration_work() {
+        for text in [
+            "now",
+            "now - days(30)",
+            "days(-30)",
+            "timestamp(\"2024-01-01T00:00:00Z\")",
+        ] {
+            assert!(matches!(parse(text), Ok(Moment::Relative(_))), "{text}");
+        }
     }
 }

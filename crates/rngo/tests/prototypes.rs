@@ -315,6 +315,34 @@ fn an_invalid_default_bound_names_its_field() {
 }
 
 #[test]
+fn a_mistyped_date_is_an_error_wherever_it_is() {
+    for field in ["start", "end"] {
+        for date in ["2024-13-01", "2024/01/01", "2024-01-01T25:00:00Z"] {
+            let mut top_level = spec(json!({}), json!({ "a": effect(None, json!({})) }));
+            top_level[field] = json!(date);
+            let in_prototype = spec(
+                json!({ "p": { field: date } }),
+                json!({ "a": effect(None, json!({})) }),
+            );
+            let in_effect = spec(
+                json!({}),
+                json!({ "a": effect(None, json!({ field: date })) }),
+            );
+            for (value, path) in [
+                (top_level, field.to_string()),
+                (in_prototype, format!("prototypes.p.{field}")),
+                (in_effect, format!("effects.a.{field}")),
+            ] {
+                let errors = errors(value);
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                let expected = format!("`{path}`: \"{date}\" isn't a valid date: ");
+                assert!(errors[0].contains(&expected), "{errors:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn an_unknown_prototype_names_the_effect_and_the_prototype() {
     let value = spec(json!({}), json!({ "a": effect(Some("nope"), json!({})) }));
     let errors = errors(value);

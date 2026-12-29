@@ -50,7 +50,7 @@
           ]
         },
         "end": {
-          "description": "When the effect ends, overriding its prototype's.",
+          "description": "When the effect ends, overriding its prototype's; in the same forms as the spec's `start`.",
           "type": [
             "string",
             "null"
@@ -87,7 +87,7 @@
           ]
         },
         "start": {
-          "description": "When the effect starts, overriding its prototype's.",
+          "description": "When the effect starts, overriding its prototype's; in the same forms as the spec's `start`.",
           "type": [
             "string",
             "null"
@@ -198,7 +198,7 @@
           ]
         },
         "end": {
-          "description": "When its effects end.",
+          "description": "When its effects end, in the same forms as the spec's `start`.",
           "type": [
             "string",
             "null"
@@ -214,7 +214,7 @@
           ]
         },
         "start": {
-          "description": "When its effects start.",
+          "description": "When its effects start, in the same forms as the spec's `start`.",
           "type": [
             "string",
             "null"
@@ -483,7 +483,7 @@
           ]
         },
         "start": {
-          "description": "Start of the default prototype: RFC 3339, `YYYY-MM-DD` or a CEL expression.",
+          "description": "Start of the default prototype: a date (`2024-01-31`), a date and time\n(`2024-01-31T10:00:00Z`, in UTC if it has no zone) or a CEL expression that gives a time\n(`now - days(30)`).",
           "type": [
             "string",
             "null"

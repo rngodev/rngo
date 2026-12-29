@@ -17,6 +17,8 @@ Each release has a section named after its version. Changes that break existing 
 
 - **Breaking (Rust API):** calling `SpecBuilder::scenario` again adds a scenario instead of replacing the one given before. To migrate, call it only for the scenarios to apply.
 - **Breaking (Rust API):** an error in a named prototype's `start`, `end` or `limit` is the new `BuildError::Prototype { prototype, key, message, .. }`, whose `key` is a `PrototypePart`, instead of `BuildError::Simulation`, and `SimulationKey::Limit` is gone. To migrate, match `BuildError::Prototype` for these, with `PrototypePart::Limit` in place of `SimulationKey::Limit`. `BuildError::Simulation` still covers the top-level `start` and `end`.
+- **Breaking (specs):** a `start` or `end` that comes out as a plain number is an error. It used to be read as seconds since 1970, so a mistyped date such as `2024-13-01` or `2024/01/01` was taken as a calculation and started the eval in January 1970. The error now says what's wrong with the date. To migrate, write epoch seconds as a date and time, e.g. `2024-01-01T00:00:00Z` for `1704067200`.
+- **Breaking (specs):** a `start` or `end` with a time but no `Z` or offset keeps its time, in UTC or in the time zone named after it, e.g. `2024-01-01 10:00` or `2024-01-01T10:00[America/New_York]`. The time used to be dropped, starting at midnight UTC. To migrate, remove the time to keep starting at midnight.
 
 ### Fixed
 
