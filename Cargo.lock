@@ -1654,6 +1654,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "junction",
+ "rand",
  "rngo",
  "rusqlite",
  "semver",

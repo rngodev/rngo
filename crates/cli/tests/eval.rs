@@ -3,7 +3,7 @@
 
 use jiff::Timestamp;
 use rngo::StopHandle;
-use rngo_cli::eval::{EvalOptions, eval};
+use rngo_cli::eval::{EvalOptions, Seed, eval};
 use rngo_cli::report::format_error;
 use serde_json::json;
 use std::fs;
@@ -1720,11 +1720,11 @@ fn unknown_scenario_is_an_error() {
     );
 }
 
-/// The `scenarios` rows of the last eval's log.
-fn logged_scenarios(base: &Path) -> Vec<serde_json::Value> {
+/// The `run` rows of the last eval's log.
+fn logged_runs(base: &Path) -> Vec<serde_json::Value> {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT data FROM metadata WHERE type = 'scenarios'")
+        .prepare("SELECT data FROM metadata WHERE type = 'run'")
         .unwrap();
     statement
         .query_map([], |row| row.get::<_, String>(0))
@@ -1762,13 +1762,13 @@ fn several_scenarios_apply_in_order_and_are_logged_without_repeats() {
 
     assert_eq!(run(&["later", "latest"]), "2024-01-10");
     assert_eq!(
-        logged_scenarios(base),
-        [json!({ "names": ["later", "latest"] })]
+        logged_runs(base),
+        [json!({ "seed": 7, "scenarios": ["later", "latest"] })]
     );
     assert_eq!(run(&["later", "latest", "later"]), "2024-01-09");
     assert_eq!(
-        logged_scenarios(base),
-        [json!({ "names": ["latest", "later"] })]
+        logged_runs(base),
+        [json!({ "seed": 7, "scenarios": ["latest", "later"] })]
     );
 }
 
@@ -1780,11 +1780,11 @@ fn an_eval_without_scenarios_logs_an_empty_list() {
 
     eval(Some(base), EvalOptions::default()).unwrap();
 
-    assert_eq!(logged_scenarios(base), [json!({ "names": [] })]);
+    assert_eq!(logged_runs(base), [json!({ "seed": 1, "scenarios": [] })]);
 }
 
 #[test]
-fn an_eval_whose_setup_fails_still_logs_its_scenarios() {
+fn an_eval_whose_setup_fails_still_logs_its_seed_and_scenarios() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     write_setup_fixture(base, json!({}));
@@ -1798,12 +1798,166 @@ fn an_eval_whose_setup_fails_still_logs_its_scenarios() {
         Some(base),
         EvalOptions {
             scenarios: vec!["broken".into()],
+            seed: Some(Seed::Fixed(9)),
             ..Default::default()
         },
     )
     .unwrap_err();
 
-    assert_eq!(logged_scenarios(base), [json!({ "names": ["broken"] })]);
+    assert_eq!(
+        logged_runs(base),
+        [json!({ "seed": 9, "scenarios": ["broken"] })]
+    );
+}
+
+/// A spec with fixed bounds whose `roll` effect draws random numbers, with `extra` added to it.
+fn write_random_fixture(base: &Path, extra: serde_json::Value) {
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    let mut spec = json!({
+        "start": "2024-01-01",
+        "end": "2024-01-11",
+        "effects": { "roll": {
+            "channel": "out",
+            "trigger": "hz(1, day)",
+            "generator": { "type": "number", "minimum": 1, "maximum": 1_000_000 }
+        } },
+        "channels": { "out": { "transport": { "type": "stdout" } } }
+    });
+    spec.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    write_yaml(base.join(".rngo/spec.yml"), &spec);
+}
+
+/// Evals with `seed` and `scenarios`; returns the inputs' timestamps and data.
+fn seeded_inputs(base: &Path, seed: Option<Seed>, scenarios: &[&str]) -> Vec<(i64, String)> {
+    eval(
+        Some(base),
+        EvalOptions {
+            seed,
+            scenarios: scenarios.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT timestamp, data FROM inputs ORDER BY id")
+        .unwrap();
+    let inputs: Vec<_> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(!inputs.is_empty());
+    inputs
+}
+
+fn rewritten_spec(base: &Path) -> serde_json::Value {
+    let path = base.join(".rngo/evals/last/spec.rewritten.json");
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_given_seed_wins_over_the_spec_and_its_scenarios() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(
+        base,
+        json!({
+            "seed": 3,
+            "scenarios": { "other": { "type": "merge", "value": { "seed": 4 } } }
+        }),
+    );
+
+    let spec_seed = seeded_inputs(base, None, &[]);
+    assert_eq!(logged_runs(base)[0]["seed"], 3);
+    assert!(!base.join(".rngo/evals/last/spec.rewritten.json").exists());
+
+    let given = seeded_inputs(base, Some(Seed::Fixed(5)), &[]);
+    assert_eq!(logged_runs(base)[0]["seed"], 5);
+    assert_eq!(rewritten_spec(base)["seed"], 5);
+    assert!(rewritten_spec(base).get("scenarios").is_none());
+    assert_ne!(given, spec_seed);
+
+    assert_ne!(seeded_inputs(base, None, &["other"]), given);
+    assert_eq!(logged_runs(base)[0]["seed"], 4);
+    assert_eq!(seeded_inputs(base, Some(Seed::Fixed(5)), &["other"]), given);
+    assert_eq!(rewritten_spec(base)["seed"], 5);
+    assert_eq!(
+        seeded_inputs(base, Some(Seed::Fixed(3)), &["other"]),
+        spec_seed
+    );
+}
+
+#[test]
+fn a_random_seed_is_logged_and_repeats_the_inputs_when_given_back() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(base, json!({}));
+
+    let random = seeded_inputs(base, Some(Seed::Random), &[]);
+    let seed = logged_runs(base)[0]["seed"].as_u64().unwrap();
+    assert!((1..=u64::from(u32::MAX)).contains(&seed));
+
+    assert_eq!(seeded_inputs(base, Some(Seed::Fixed(seed)), &[]), random);
+    seeded_inputs(base, Some(Seed::Random), &[]);
+    assert_ne!(logged_runs(base)[0]["seed"], seed);
+}
+
+#[test]
+fn an_eval_with_no_seed_logs_the_default() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(base, json!({}));
+
+    let default = seeded_inputs(base, None, &[]);
+    assert_eq!(logged_runs(base), [json!({ "seed": 1, "scenarios": [] })]);
+    assert_eq!(seeded_inputs(base, Some(Seed::Fixed(1)), &[]), default);
+}
+
+#[test]
+fn the_seed_flag_is_printed_to_stderr_and_checked() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(base, json!({}));
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rngo"))
+            .arg("eval")
+            .args(args)
+            .arg(base)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (code, stdout, stderr) = run(&["--seed", "42", "--stdout"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("seed: 42"), "{stderr}");
+    assert!(!stdout.is_empty() && !stdout.contains("seed"), "{stdout}");
+
+    let (code, _, stderr) = run(&["--seed", "random", "--dry-run"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("seed: "), "{stderr}");
+
+    let (_, _, stderr) = run(&["--dry-run"]);
+    assert!(!stderr.contains("seed"), "{stderr}");
+
+    let (code, _, stderr) = run(&["--seed", "42", "--scenario", "nope"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("seed: 42"), "{stderr}");
+
+    fs::remove_dir_all(base.join(".rngo/evals")).unwrap();
+    for bad in ["1.5", "Random", "", "-1", "18446744073709551616"] {
+        let (code, _, stderr) = run(&[&format!("--seed={bad}")]);
+        assert_eq!(code, 2, "{bad}: {stderr}");
+        assert!(stderr.contains("--seed"), "{stderr}");
+    }
+    assert!(!base.join(".rngo/evals").exists());
 }
 
 #[test]

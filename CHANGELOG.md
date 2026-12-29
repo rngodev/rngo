@@ -7,7 +7,8 @@ Each release has a section named after its version. Changes that break existing 
 ### Added
 
 - **Several scenarios in one eval.** `rngo eval` takes `--scenario` more than once, so the amount of data and the environment can be chosen separately, e.g. `rngo eval --scenario small --scenario ci`. They apply in the order given, and the last one to change a field wins. One given again only applies at its last position.
-- **Which scenarios ran.** Every eval's log has one `scenarios` row in its `metadata` table, `{ names }`, listing the scenarios applied in order, or an empty list if there were none. It's documented in the [log reference](https://rngo.dev/docs/reference/log).
+- **A seed for one eval.** `rngo eval --seed <n>` uses `n` instead of the seed in the spec or a scenario, and `--seed random` picks a new one, so a repeat run is unlikely to collide with an earlier one's data. The seed is printed to stderr; pass it back to make the same random choices again.
+- **What an eval ran with.** Every eval's log has one `run` row in its `metadata` table, `{ seed, scenarios }`: the seed it used, and the names of the scenarios applied in order, or an empty list if there were none. It's documented in the [log reference](https://rngo.dev/docs/reference/log).
 - `SpecBuilder::scenarios` lists the scenarios a builder will apply, in order and without repeats.
 
 ### Changed
