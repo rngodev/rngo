@@ -41,9 +41,9 @@ enum Commands {
         /// Cap the number of inputs an eval produces
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         limit: Option<u64>,
-        /// Apply the changes the named scenario makes to the spec
-        #[arg(long)]
-        scenario: Option<String>,
+        /// Apply the changes the named scenario makes to the spec. Repeat to apply several in order: the last one wins
+        #[arg(long = "scenario", value_name = "SCENARIO")]
+        scenarios: Vec<String>,
         /// Wait for each event's timestamp before sending it instead of sending right away
         #[arg(long)]
         realtime: bool,
@@ -101,7 +101,7 @@ fn main() {
             stdout,
             dry_run,
             limit,
-            scenario,
+            scenarios,
             realtime,
             path,
         } => match eval::eval(
@@ -110,7 +110,7 @@ fn main() {
                 stdout,
                 dry_run,
                 limit,
-                scenario,
+                scenarios,
                 realtime,
                 stop: stop_on_interrupt(),
             },

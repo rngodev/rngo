@@ -4,6 +4,16 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Added
+
+- **Several scenarios in one eval.** `rngo eval` takes `--scenario` more than once, so the amount of data and the environment can be chosen separately, e.g. `rngo eval --scenario small --scenario ci`. They apply in the order given, and the last one to change a field wins. One given again only applies at its last position.
+- **Which scenarios ran.** Every eval's log has one `scenarios` row in its `metadata` table, `{ names }`, listing the scenarios applied in order, or an empty list if there were none. It's documented in the [log reference](https://rngo.dev/docs/reference/log).
+- `SpecBuilder::scenarios` lists the scenarios a builder will apply, in order and without repeats.
+
+### Changed
+
+- **Breaking (Rust API):** calling `SpecBuilder::scenario` again adds a scenario instead of replacing the one given before. To migrate, call it only for the scenarios to apply.
+
 ## 0.44.0 - 2026-12-28
 
 ### Added
