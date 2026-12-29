@@ -9,7 +9,7 @@ on:
         required: true
         type: string
     secrets:
-      HOMEBREW_TAP_TOKEN:
+      HOMEBREW_TAP_DEPLOY_KEY:
         required: false
   workflow_dispatch:
     inputs:
@@ -25,18 +25,18 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
     steps:
-      - name: Check the tap token is set
+      - name: Check the tap deploy key is set
         env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
         run: |
-          if [[ -z "$HOMEBREW_TAP_TOKEN" ]]; then
-            echo "::error::The HOMEBREW_TAP_TOKEN secret isn't set; it needs Contents write access to rngodev/homebrew-tap"
+          if [[ -z "$HOMEBREW_TAP_DEPLOY_KEY" ]]; then
+            echo "::error::The HOMEBREW_TAP_DEPLOY_KEY secret isn't set; it holds the private half of a write deploy key on rngodev/homebrew-tap"
             exit 1
           fi
       - uses: actions/checkout@v4
         with:
           repository: rngodev/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           path: homebrew-tap
       - name: Update the formula
         working-directory: homebrew-tap
