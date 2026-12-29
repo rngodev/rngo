@@ -1,8 +1,10 @@
 //! `rngo audit`: what an eval found, read back from its log.
 
+mod junit;
 mod log;
 mod markdown;
 
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 use std::error::Error;
@@ -24,6 +26,7 @@ pub enum Format {
     #[default]
     Json,
     Markdown,
+    Junit,
 }
 
 /// The results of one eval.
@@ -151,12 +154,24 @@ pub struct FailedInput {
 pub struct FailedHook {
     pub channel: String,
     pub hook: String,
+    #[serde(rename = "type")]
+    pub kind: HookType,
     /// `setup` or `teardown`.
     pub phase: String,
     /// What went wrong.
     pub reason: String,
     /// The last things it reported at `warning` or `error` level, which includes its stderr.
     pub errors: Capped<String>,
+}
+
+/// What a hook runs. A failed `service` is one that exited early.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HookType {
+    Command,
+    Service,
+    Wait,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -203,6 +218,7 @@ pub fn export(project: &Path, eval: &Path, format: Format) -> Result<String, Box
     Ok(match format {
         Format::Json => serde_json::to_string_pretty(&export)? + "\n",
         Format::Markdown => markdown::render(&export),
+        Format::Junit => junit::render(&export),
     })
 }
 
@@ -245,6 +261,21 @@ fn cut(text: &str) -> String {
     match text.char_indices().nth(TEXT_LIMIT) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
+    }
+}
+
+/// How long `eval` took in seconds, if its log says.
+fn duration(eval: &Eval) -> Option<f64> {
+    let time = |text: &Option<String>| text.as_ref()?.parse::<Timestamp>().ok();
+    let took = time(&eval.ended_at)?.duration_since(time(&eval.started_at)?);
+    Some(took.as_secs_f64().max(0.0))
+}
+
+/// A signal's `value` as text, with no quotes around a string.
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(value) => value.clone(),
+        value => value.to_string(),
     }
 }
 

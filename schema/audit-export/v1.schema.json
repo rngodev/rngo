@@ -144,11 +144,15 @@
         "reason": {
           "description": "What went wrong.",
           "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/HookType"
         }
       },
       "required": [
         "channel",
         "hook",
+        "type",
         "phase",
         "reason",
         "errors"
@@ -258,6 +262,15 @@
         "outputs"
       ],
       "type": "object"
+    },
+    "HookType": {
+      "description": "What a hook runs. A failed `service` is one that exited early.",
+      "enum": [
+        "command",
+        "service",
+        "wait"
+      ],
+      "type": "string"
     },
     "OutputCount": {
       "properties": {

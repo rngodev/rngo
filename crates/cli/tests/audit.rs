@@ -415,6 +415,7 @@ fn failures_come_with_what_caused_them() {
     let hook = &hooks["items"][0];
     assert_eq!(hook["channel"], "browser");
     assert_eq!(hook["hook"], "cleanup");
+    assert_eq!(hook["type"], "command");
     assert_eq!(hook["phase"], "teardown");
     assert_eq!(hook["reason"], "exited with 4");
     assert_eq!(hook["errors"]["items"][0], "no db");
@@ -449,6 +450,95 @@ fn markdown_shows_the_same_results_without_breaking_its_tables() {
         assert!(markdown.contains(expected), "{expected}\n---\n{markdown}");
     }
     assert!(!markdown.contains("Other errors"), "{markdown}");
+}
+
+/// The class, name and problem's tag of each test case in the JUnit export of the last eval.
+fn junit_cases(base: &Path) -> Vec<(String, String, Option<String>)> {
+    let xml = export(base, Path::new("last"), Format::Junit).unwrap();
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let cases = document
+        .descendants()
+        .filter(|node| node.has_tag_name("testcase"));
+    cases
+        .map(|case| {
+            let problem = case
+                .children()
+                .find(|node| node.has_tag_name("failure") || node.has_tag_name("error"));
+            (
+                case.attribute("classname").unwrap().to_string(),
+                case.attribute("name").unwrap().to_string(),
+                problem.map(|node| node.tag_name().name().to_string()),
+            )
+        })
+        .collect()
+}
+
+#[test]
+#[cfg(unix)]
+fn junit_has_a_case_for_the_eval_and_each_signal() {
+    let tmp = TempDir::new().unwrap();
+    failing_eval(tmp.path());
+
+    let mut cases = junit_cases(tmp.path());
+    cases.sort();
+    let case = |class: &str, name: &str, problem: Option<&str>| {
+        (class.into(), name.into(), problem.map(Into::into))
+    };
+    assert_eq!(
+        cases,
+        [
+            case("rngo.eval", "eval", None),
+            case("rngo.signal", "broken", Some("error")),
+            case("rngo.signal", "count", None),
+            case("rngo.signal", "none", Some("failure")),
+        ]
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn an_exited_service_or_failed_setup_shows_in_junit() {
+    for (run, status, problem) in [
+        (
+            json!({ "type": "service", "command": "sleep 0.3; echo 'port in use' >&2; exit 3" }),
+            "failed",
+            "failure",
+        ),
+        (
+            json!({ "type": "command", "command": "exit 3" }),
+            "errored",
+            "error",
+        ),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let spec = json!({
+            "start": "2024-01-01",
+            "end": "2024-01-10",
+            "channels": {
+                "api": {
+                    "transport": { "type": "exec" },
+                    "format": { "type": "template", "template": "sleep 1" },
+                    "hooks": { "serve": { "phase": "setup", "run": run } }
+                }
+            },
+            "effects": {
+                "ping": {
+                    "channel": "api",
+                    "limit": 1,
+                    "trigger": "hz(1, day)",
+                    "generator": { "type": "constant", "value": "x" }
+                }
+            }
+        });
+        write_spec(tmp.path(), &spec);
+        assert!(!eval(Some(tmp.path()), EvalOptions::default()).unwrap_or(false));
+
+        let json = json_export(tmp.path(), "last");
+        assert_eq!(json["eval"]["status"], status);
+        assert_eq!(json["failures"]["hooks"]["items"][0]["type"], run["type"]);
+        let expected = ("rngo.eval".into(), "eval".into(), Some(problem.into()));
+        assert_eq!(junit_cases(tmp.path()), [expected]);
+    }
 }
 
 #[test]
@@ -500,6 +590,10 @@ fn the_command_prints_only_the_export_and_exits_0_for_a_failed_eval() {
     let (code, stdout, _) = run(&["audit", "export", "--format", "markdown", "--eval", "last"]);
     assert_eq!(code, 0);
     assert!(stdout.starts_with("# Eval failed\n"), "{stdout}");
+
+    let (code, stdout, _) = run(&["audit", "export", "--format", "junit"]);
+    assert_eq!(code, 0);
+    assert!(stdout.starts_with("<?xml version=\"1.0\""), "{stdout}");
 
     let (code, stdout, _) = run(&["audit", "export", "--format", "xml"]);
     assert_eq!((code, stdout.as_str()), (2, ""));

@@ -3,7 +3,7 @@
 
 use super::{
     Capped, ERROR_LIMIT, EXPORT_VERSION, Effect, ErrorOutput, Eval, Export, FAILURE_LIMIT,
-    FailedHook, FailedInput, Failures, OutputCount, Signal, SignalStatus, Status, cut,
+    FailedHook, FailedInput, Failures, HookType, OutputCount, Signal, SignalStatus, Status, cut,
 };
 use jiff::Timestamp;
 use rngo::SqliteLog;
@@ -208,15 +208,15 @@ fn failed_inputs(log: &Connection) -> Result<Capped<FailedInput>, Box<dyn Error>
 }
 
 fn failed_hooks(log: &Connection) -> Result<Capped<FailedHook>, Box<dyn Error>> {
-    let failed: Vec<(Value, String)> = metadata(log, "hook")?
+    let failed: Vec<(Value, HookType, String)> = metadata(log, "hook")?
         .into_iter()
-        .filter_map(|hook| hook_failure(&hook).map(|reason| (hook, reason)))
+        .filter_map(|hook| hook_failure(&hook).map(|(kind, reason)| (hook, kind, reason)))
         .collect();
     let total = failed.len() as u64;
     let items = failed
         .into_iter()
         .take(FAILURE_LIMIT)
-        .map(|(hook, reason)| {
+        .map(|(hook, kind, reason)| {
             let field = |name: &str| text(&hook[name]).unwrap_or_default();
             let (channel, phase, name) = (field("channel"), field("phase"), field("hook"));
             // A long-running service can say a lot before the reason it exited, so keep the end.
@@ -234,6 +234,7 @@ fn failed_hooks(log: &Connection) -> Result<Capped<FailedHook>, Box<dyn Error>> 
             Ok(FailedHook {
                 channel,
                 hook: name,
+                kind,
                 phase,
                 reason,
                 errors,
@@ -243,9 +244,9 @@ fn failed_hooks(log: &Connection) -> Result<Capped<FailedHook>, Box<dyn Error>> 
     Ok(Capped { total, items })
 }
 
-/// Why the hook with the `hook` row `hook` failed, or `None` if it didn't. One that was skipped
-/// didn't fail; the hook it needed did.
-fn hook_failure(hook: &Value) -> Option<String> {
+/// The type of the hook with the `hook` row `hook` and why it failed, or `None` if it didn't. One
+/// that was skipped didn't fail; the hook it needed did.
+fn hook_failure(hook: &Value) -> Option<(HookType, String)> {
     if hook["skipped"] == true {
         return None;
     }
@@ -254,9 +255,12 @@ fn hook_failure(hook: &Value) -> Option<String> {
         None => "was ended by a signal".to_string(),
     };
     match hook["type"].as_str()? {
-        "command" if hook["exit_status"] != 0 => Some(ended),
-        "service" if hook["stopped"] == false => Some(format!("{ended} before the eval finished")),
-        "wait" if hook["passed"] == false => Some("never passed".to_string()),
+        "command" if hook["exit_status"] != 0 => Some((HookType::Command, ended)),
+        "service" if hook["stopped"] == false => Some((
+            HookType::Service,
+            format!("{ended} before the eval finished"),
+        )),
+        "wait" if hook["passed"] == false => Some((HookType::Wait, "never passed".to_string())),
         _ => None,
     }
 }
@@ -366,7 +370,7 @@ mod tests {
 
     #[test]
     fn hook_failures_say_why() {
-        let reason = |hook| hook_failure(&hook);
+        let reason = |hook| hook_failure(&hook).map(|(_, reason)| reason);
         assert_eq!(reason(json!({ "type": "command", "exit_status": 0 })), None);
         assert_eq!(
             reason(json!({ "type": "command", "exit_status": 2 })).unwrap(),
