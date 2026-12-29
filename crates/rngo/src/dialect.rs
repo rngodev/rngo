@@ -78,6 +78,7 @@ impl Dialect {
                 Box::new(constant()),
                 Box::new(context()),
                 Box::new(function()),
+                Box::new(merge()),
                 Box::new(number()),
                 Box::new(object()),
                 Box::new(reference()),
@@ -541,7 +542,7 @@ mod tests {
             proxy_errors(serde_json::json!({ "logger": { "transport": { "type": "nope" } } }));
         assert_eq!(
             errors.to_string(),
-            "failed to parse `channels.logger.transport.type`: `unknown transport type \"nope\"`"
+            "failed to parse `channels.logger.transport.type`: unknown transport type \"nope\""
         );
     }
 
@@ -552,7 +553,7 @@ mod tests {
         }));
         assert_eq!(
             errors.to_string(),
-            "failed to parse `channels.logger.format.type`: `unknown format type \"nope\"`"
+            "failed to parse `channels.logger.format.type`: unknown format type \"nope\""
         );
     }
 
@@ -570,7 +571,7 @@ mod tests {
         let errors = audit_errors(serde_json::json!({ "s": { "type": "nope" } }));
         assert_eq!(
             errors.to_string(),
-            "failed to parse `signals.s.type`: `unknown signal type \"nope\"`"
+            "failed to parse `signals.s.type`: unknown signal type \"nope\""
         );
     }
 
@@ -579,7 +580,7 @@ mod tests {
         let errors = audit_errors(serde_json::json!({ "s": { "query": "select 1" } }));
         assert_eq!(
             errors.to_string(),
-            "failed to parse `signals.s.type`: `missing signal type`"
+            "failed to parse `signals.s.type`: missing signal type"
         );
     }
 

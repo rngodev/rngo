@@ -7,5 +7,7 @@ pub mod eval;
 #[doc(hidden)]
 pub mod init;
 #[doc(hidden)]
+pub mod report;
+#[doc(hidden)]
 pub mod skills;
 mod ui;

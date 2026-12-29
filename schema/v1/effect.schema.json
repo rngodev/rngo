@@ -92,7 +92,7 @@
       "description": "How each input's data is generated."
     },
     "limit": {
-      "description": "The most inputs the effect produces, overriding its prototype's. With an `end` and no\n`trigger`, the effect fires exactly this many times, spread across its window, which must\nbe at least this many milliseconds long.",
+      "description": "The most inputs the effect produces, overriding its prototype's. With an `end` and no\n`trigger`, the effect fires exactly this many times, spread across its window; in a window\nshorter than this many milliseconds, several fire at the same timestamp.",
       "format": "uint64",
       "minimum": 1,
       "type": [

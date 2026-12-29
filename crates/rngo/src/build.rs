@@ -4,13 +4,14 @@ pub use crate::effect::generator::array::ArrayBuilder;
 pub use crate::effect::generator::constant::ConstantBuilder;
 pub use crate::effect::generator::context::ContextBuilder;
 pub use crate::effect::generator::function::FunctionBuilder;
+pub use crate::effect::generator::merge::MergeBuilder;
 pub use crate::effect::generator::number::NumberBuilder;
 pub use crate::effect::generator::object::ObjectBuilder;
 pub use crate::effect::generator::reference::ReferenceBuilder;
 pub use crate::effect::generator::select::SelectBuilder;
 pub use crate::effect::generator::string::StringBuilder;
 use crate::effect::generator::{
-    Array, Constant, Context, Function, Number, Object, Reference, Select, Str,
+    Array, Constant, Context, Function, Merge, Number, Object, Reference, Select, Str,
 };
 pub use crate::proxy::channel::batch::BatchBuilder;
 pub use crate::proxy::channel::exec::ExecBuilder;
@@ -36,6 +37,10 @@ pub fn context() -> ContextBuilder {
 
 pub fn function() -> FunctionBuilder {
     Function::builder()
+}
+
+pub fn merge() -> MergeBuilder {
+    Merge::builder()
 }
 
 pub fn number() -> NumberBuilder {

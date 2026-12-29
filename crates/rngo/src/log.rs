@@ -26,7 +26,8 @@ pub trait LogWriter: std::fmt::Debug + Send + Sync {
 /// reports the failure from its next write or flush instead.
 pub trait LogReader: std::fmt::Debug + Send + Sync {
     fn last(&self) -> Option<Arc<Input>>;
-    fn last_for_effect(&self, key: &str) -> Option<Arc<Input>>;
+    /// The earliest-logged input of effect `key` whose id is greater than `after_id`.
+    fn next_for_effect(&self, key: &str, after_id: u64) -> Option<Arc<Input>>;
     /// A random input of effect `key` that passes `filter`, possibly one sampled before.
     fn random_for_effect(
         &self,
@@ -96,6 +97,21 @@ pub(crate) fn readable(output: &Output, parse: OutputParse) -> Result<bool, Stri
         .map(|_| true)
         .map_err(|e| e.to_string())
 }
+
+/// The input `metadata` says failed to run, whose outputs no output pool takes: an `exec` row
+/// whose `exit_status` isn't 0. [`FAILED_INPUT_SQL`] says the same in SQL.
+pub(crate) fn failed_input(metadata: &Metadata) -> Option<u64> {
+    let exit_status = metadata
+        .data
+        .as_ref()
+        .and_then(|data| data.get("exit_status"));
+    (metadata.kind == "exec" && exit_status.and_then(Value::as_i64) != Some(0))
+        .then_some(metadata.input_id)
+        .flatten()
+}
+
+/// SQL true for a `metadata` row aliased `m` that [`failed_input`] reads as a failed input.
+pub(crate) const FAILED_INPUT_SQL: &str = "m.type = 'exec' AND (m.data ->> 'exit_status') IS NOT 0";
 
 /// The `unparsed_output` row for an output `parse` couldn't read.
 pub(crate) fn unparsed_output(

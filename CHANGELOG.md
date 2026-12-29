@@ -4,6 +4,55 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Added
+
+- **`shell` template helper.** `{{shell value}}` inserts a value as one quoted argument for the shell an `exec` command runs in, so generated text with spaces, quotes or `$` reaches the command unchanged, e.g. `node scripts/browse.mjs {{shell data}}`. A string is quoted as it is; any other value as JSON. It quotes for `sh` on macOS and Linux and for `cmd` on Windows, where a value with a line break is a render error, since `cmd` can't pass one.
+- **How long each `exec` input took to run.** The log's `metadata` table has an `exec` row for each input an `exec` channel ran, including one whose command failed, with the input's `input_id` and `{ channel, started_at, ended_at, exit_status }` (`started_at` and `ended_at` are wall-clock milliseconds). A SQL signal can fail when an effect's inputs are slow:
+
+  ```yaml
+  home-page-loads-quickly:
+    type: sql
+    query: >
+      SELECT max((m.data ->> 'ended_at') - (m.data ->> 'started_at'))
+      FROM metadata m
+      JOIN inputs i ON i.id = m.input_id
+      WHERE m.type = 'exec' AND i.effect = 'browser.home.visit'
+    expect: result < 2000
+  ```
+
+- **`merge` generator.** A `merge` runs each of its `generators` and combines the objects they produce into one, so a set of fields shared across effects can be a custom generator type that each effect merges with its own. A later generator's field wins, and the merge is shallow. If a generator skips, the input skips; if one produces something other than an object, an error is recorded and the input skips.
+
+  ```yaml
+  generators:
+    row:
+      generator:
+        type: object
+        properties:
+          id: { type: string, pattern: "[a-zA-Z0-9]{32}" }
+          created_at: { type: context, path: [clock, now] }
+  effects:
+    posts.create:
+      generator:
+        type: merge
+        generators:
+          - type: row
+          - type: object
+            properties:
+              title: { type: string, pattern: "[A-Za-z ]{10,50}" }
+  ```
+
+### Changed
+
+- **A spread window can be shorter than its `limit`.** An effect with an `end`, a `limit` and no `trigger` no longer fails to build when its window is shorter than `limit` milliseconds; several of its inputs then share a timestamp.
+- **`LogReader::next_for_effect` replaces `last_for_effect`** in the library. It returns the earliest-logged input of an effect after a given id. A custom `LogReader` needs to implement it instead.
+- **Error messages read cleanly.** A spec error no longer wraps its message in backticks, so ``failed to build `effects.a.trigger`: `could not compile expression: ...` `` is now ``failed to build `effects.a.trigger`: could not compile expression: ...``; spec paths and names keep theirs. The CLI prints each error on its own `error:` line, indents the further lines of a multi-line error under it, and with `--scenario` names the scenario once, with its errors indented under it. In the library, a `ParseErrors` or `BuildErrors` indents the further lines of each error too. Code that matches on error text needs updating.
+
+### Fixed
+
+- A reference with `output` no longer samples an input whose `exec` command failed (exited non-zero or was killed by a signal), so a later action can't reuse, say, a session from a sign-in that printed one and then failed. The failed command's outputs are logged as before; join them to the input's `exec` metadata to tell them apart.
+- An effect triggered by another effect (`trigger: { type: effect, key }`) fires once for every input of that effect. It used to fire once when several of those inputs shared a timestamp, and not at all for an input at the very start of the simulation.
+- On Windows, an `exec`, `stream`, `batch` or hook command that starts with a quoted program path, such as `"C:\Program Files\tool.exe" --flag "value"`, no longer has its first and last quotes stripped by `cmd`.
+
 ## 0.43.0 - 2026-12-24
 
 ### Added

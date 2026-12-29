@@ -28,6 +28,25 @@ pub struct EvalOptions {
     pub stop: StopHandle,
 }
 
+/// An error found with a scenario applied, so the error can say which scenario.
+#[derive(Debug)]
+pub struct InScenario {
+    pub name: String,
+    pub source: Box<dyn Error>,
+}
+
+impl std::fmt::Display for InScenario {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "with scenario `{}` applied:\n{}", self.name, self.source)
+    }
+}
+
+impl Error for InScenario {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
 /// Runs a simulation from a spec file, a `.rngo` directory, or a directory containing one (default `./.rngo`); returns whether it completed with every signal passing.
 pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn Error>> {
     let EvalOptions {
@@ -56,7 +75,10 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         .transpose()?;
     let in_scenario = |error: Box<dyn Error>| -> Box<dyn Error> {
         match &scenario {
-            Some(name) => format!("with scenario `{name}` applied:\n{error}").into(),
+            Some(name) => Box::new(InScenario {
+                name: name.clone(),
+                source: error,
+            }),
             None => error,
         }
     };

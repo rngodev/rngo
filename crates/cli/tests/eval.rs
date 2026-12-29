@@ -4,6 +4,7 @@
 use jiff::Timestamp;
 use rngo::StopHandle;
 use rngo_cli::eval::{EvalOptions, eval};
+use rngo_cli::report::format_error;
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -1633,6 +1634,68 @@ fn a_scenario_patches_the_spec_and_records_the_rewritten_spec() {
         read("spec.rewritten.json")["prototypes"]["late"]["start"],
         "2024-01-09"
     );
+}
+
+/// Breaks the fixture's `ping` trigger and adds a `pong` effect with another broken trigger.
+fn write_two_broken_triggers(base: &Path) {
+    write_prototype_fixture(base);
+    for (name, trigger) in [("ping", "hz(1, day"), ("pong", "hz(1, day) +* 2")] {
+        write_yaml(
+            base.join(format!(".rngo/effects/{name}.yml")),
+            &json!({
+                "trigger": trigger,
+                "generator": { "type": "constant", "value": "x" }
+            }),
+        );
+    }
+}
+
+fn printed_dry_run_error(base: &Path, scenario: Option<&str>) -> String {
+    let error = eval(
+        Some(base),
+        EvalOptions {
+            scenario: scenario.map(Into::into),
+            dry_run: true,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    format_error(error.as_ref())
+}
+
+#[test]
+fn each_spec_error_is_printed_on_its_own_error_line() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_two_broken_triggers(base);
+
+    let printed = printed_dry_run_error(base, None);
+    let lines: Vec<_> = printed.lines().collect();
+    assert_eq!(lines.len(), 2, "{printed}");
+    assert!(
+        lines[0].starts_with("error: failed to build `effects.ping.trigger`: could not compile")
+    );
+    assert!(
+        lines[1].starts_with("error: failed to build `effects.pong.trigger`: could not compile")
+    );
+    assert!(
+        !printed.contains(": `"),
+        "messages aren't wrapped in backticks: {printed}"
+    );
+}
+
+#[test]
+fn a_scenarios_spec_errors_are_indented_under_its_name() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_two_broken_triggers(base);
+
+    let printed = printed_dry_run_error(base, Some("later"));
+    let lines: Vec<_> = printed.lines().collect();
+    assert_eq!(lines.len(), 3, "{printed}");
+    assert_eq!(lines[0], "error: with scenario `later` applied:");
+    assert!(lines[1].starts_with("  failed to build `effects.ping.trigger`: "));
+    assert!(lines[2].starts_with("  failed to build `effects.pong.trigger`: "));
 }
 
 #[test]

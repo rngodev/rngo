@@ -5,7 +5,7 @@ use thiserror::Error;
 
 /// A problem found while parsing a spec, located by the path of the field it concerns.
 #[derive(Error, Debug)]
-#[error("failed to parse{}: `{kind}`", display_path(.path))]
+#[error("failed to parse{}: {kind}", display_path(.path))]
 pub struct ParseError {
     path: Vec<String>,
     kind: ParseErrorKind,
@@ -94,6 +94,12 @@ fn display_path(path: &[String]) -> String {
     }
 }
 
+/// Indents every line of `message` after the first by two spaces, so a multi-line error in a list
+/// stays visibly grouped under its first line.
+fn indent_continuation(message: &str) -> String {
+    message.replace('\n', "\n  ")
+}
+
 /// A problem found while turning parsed builders into runnable simulations, proxies or audits.
 ///
 /// Each variant can gain fields, so build one with its constructor (such as [`BuildError::proxy`])
@@ -105,17 +111,17 @@ fn display_path(path: &[String]) -> String {
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum BuildError {
-    #[error("failed to build simulation: `{message}`")]
+    #[error("failed to build simulation: {message}")]
     #[non_exhaustive]
     Simulation { key: SimulationKey, message: String },
-    #[error("failed to build `effects.{effect}{}`: `{message}`", key.path_suffix())]
+    #[error("failed to build `effects.{effect}{}`: {message}", key.path_suffix())]
     #[non_exhaustive]
     Effect {
         effect: String,
         key: EffectPart,
         message: String,
     },
-    #[error("failed to build `{}`: `{message}`", spec_path.join("."))]
+    #[error("failed to build `{}`: {message}", spec_path.join("."))]
     #[non_exhaustive]
     Generator {
         effect: String,
@@ -123,20 +129,20 @@ pub enum BuildError {
         spec_path: Vec<String>,
         message: String,
     },
-    #[error("failed to build proxy: `{message}`")]
+    #[error("failed to build proxy: {message}")]
     #[non_exhaustive]
     Proxy { message: String },
-    #[error("failed to build channel `{channel}`: `{message}`")]
+    #[error("failed to build channel `{channel}`: {message}")]
     #[non_exhaustive]
     Channel { channel: String, message: String },
     /// A channel's setup failed before the proxy could send anything.
     #[error("setup of channel `{channel}` failed: {message}")]
     #[non_exhaustive]
     Setup { channel: String, message: String },
-    #[error("failed to build signal `{signal}`: `{message}`")]
+    #[error("failed to build signal `{signal}`: {message}")]
     #[non_exhaustive]
     Signal { signal: String, message: String },
-    #[error("failed to build audit: `{message}`")]
+    #[error("failed to build audit: {message}")]
     #[non_exhaustive]
     Audit { message: String },
 }
@@ -277,7 +283,7 @@ macro_rules! error_list {
                     if i > 0 {
                         writeln!(f)?;
                     }
-                    write!(f, "{error}")?;
+                    write!(f, "{}", indent_continuation(&error.to_string()))?;
                 }
                 Ok(())
             }
@@ -410,7 +416,7 @@ impl EffectPart {
 
 /// A spec problem a simulation finds partway through, which stops it; inputs logged before it are kept.
 #[derive(Error, Debug)]
-#[error("simulation failed at `effects.{effect}{}`: `{message}`", key.path_suffix())]
+#[error("simulation failed at `effects.{effect}{}`: {message}", key.path_suffix())]
 pub struct SimulationError {
     effect: String,
     key: EffectPart,
@@ -685,7 +691,21 @@ mod tests {
     fn displays_one_error_per_line() {
         assert_eq!(
             two_errors().to_string(),
-            "failed to parse `a`: `first`\nfailed to parse `b.c`: `second`"
+            "failed to parse `a`: first\nfailed to parse `b.c`: second"
+        );
+    }
+
+    #[test]
+    fn indents_the_continuation_lines_of_a_multi_line_error() {
+        let errors: ParseErrors = [
+            ParseError::invalid("bad expression\n  a +\n    ^").at(["a"]),
+            ParseError::invalid("second").at(["b"]),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            errors.to_string(),
+            "failed to parse `a`: bad expression\n    a +\n      ^\nfailed to parse `b`: second"
         );
     }
 
@@ -720,6 +740,6 @@ mod tests {
     #[test]
     fn converts_a_single_build_error() {
         let errors: BuildErrors = BuildError::proxy("broken").into();
-        assert_eq!(errors.to_string(), "failed to build proxy: `broken`");
+        assert_eq!(errors.to_string(), "failed to build proxy: broken");
     }
 }

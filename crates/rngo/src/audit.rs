@@ -225,7 +225,7 @@ mod tests {
             None
         }
 
-        fn last_for_effect(&self, _key: &str) -> Option<Arc<Input>> {
+        fn next_for_effect(&self, _key: &str, _after_id: u64) -> Option<Arc<Input>> {
             None
         }
 

@@ -1,10 +1,11 @@
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
 use crate::log::{
-    InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output,
+    InputFilter, LogReader, LogWriter, Metadata, failed_input, output_pool_key, readable,
+    unparsed_output,
 };
 use crate::{Input, LogError, Output, Rng};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// An in-memory log; it can't run SQL queries.
@@ -21,6 +22,8 @@ struct State {
     pool: InputPool<Arc<Input>>,
     /// For each effect, the parses its output pools are tracked for.
     output_parses: HashMap<String, Vec<OutputParse>>,
+    /// Inputs that failed to run, whose outputs no output pool takes.
+    failed: HashSet<u64>,
 }
 
 impl State {
@@ -62,7 +65,7 @@ impl State {
                 let Some(input) = output.input_id.and_then(|id| self.input(id)) else {
                     continue;
                 };
-                if input.effect != effect {
+                if input.effect != effect || self.failed.contains(&input.id) {
                     continue;
                 }
                 match readable(output, parse) {
@@ -101,6 +104,7 @@ impl State {
         let input = output.input_id.and_then(|id| self.input(id));
         let parses = input
             .as_ref()
+            .filter(|input| !self.failed.contains(&input.id))
             .and_then(|input| self.output_parses.get(&input.effect))
             .cloned()
             .unwrap_or_default();
@@ -154,8 +158,10 @@ impl LogReader for SimpleLog {
         self.state().inputs.last().cloned()
     }
 
-    fn last_for_effect(&self, key: &str) -> Option<Arc<Input>> {
-        self.state().pool(key).last(key)
+    fn next_for_effect(&self, key: &str, after_id: u64) -> Option<Arc<Input>> {
+        self.state()
+            .pool(key)
+            .first_after(key, |input| input.id > after_id)
     }
 
     fn random_for_effect(
@@ -207,7 +213,11 @@ impl LogWriter for SimpleLog {
     }
 
     fn push_metadata(&self, metadata: Metadata) -> Result<(), LogError> {
-        self.state().metadata.push(metadata);
+        let mut state = self.state();
+        if let Some(input_id) = failed_input(&metadata) {
+            state.failed.insert(input_id);
+        }
+        state.metadata.push(metadata);
         Ok(())
     }
 }
@@ -362,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn last_for_effect_returns_most_recent_matching_effect() {
+    fn next_for_effect_returns_the_earliest_matching_input_after_the_id() {
         let log = SimpleLog::new();
 
         for (i, effect) in [(1, "a"), (2, "b"), (3, "a")] {
@@ -379,8 +389,10 @@ mod tests {
             .unwrap();
         }
 
-        assert_eq!(log.last_for_effect("a").unwrap().id, 3);
-        assert_eq!(log.last_for_effect("b").unwrap().id, 2);
-        assert!(log.last_for_effect("c").is_none());
+        assert_eq!(log.next_for_effect("a", 0).unwrap().id, 1);
+        assert_eq!(log.next_for_effect("a", 1).unwrap().id, 3);
+        assert!(log.next_for_effect("a", 3).is_none());
+        assert_eq!(log.next_for_effect("b", 0).unwrap().id, 2);
+        assert!(log.next_for_effect("c", 0).is_none());
     }
 }

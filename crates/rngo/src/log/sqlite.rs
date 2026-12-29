@@ -3,13 +3,14 @@ use crate::effect::{EffectKey, Input};
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
 use crate::log::{
-    InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable, unparsed_output,
+    FAILED_INPUT_SQL, InputFilter, LogReader, LogWriter, Metadata, failed_input, output_pool_key,
+    readable, unparsed_output,
 };
 use crate::{Level, LogError, Output, Rng};
 use jiff::Timestamp;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -104,6 +105,9 @@ struct State {
     pool: InputPool<u64>,
     /// For each effect, the parses its output pools are tracked for.
     output_parses: HashMap<String, Vec<OutputParse>>,
+    /// Inputs logged as failed to run since this log was opened, whose outputs no output pool
+    /// takes; a pool loaded from the file leaves out earlier ones with `FAILED_INPUT_SQL`.
+    failed: HashSet<u64>,
     failure: Option<LogError>,
 }
 
@@ -189,6 +193,7 @@ impl SqliteLog {
                 pending: 0,
                 pool: InputPool::default(),
                 output_parses: HashMap::new(),
+                failed: HashSet::new(),
                 failure: None,
             }),
         })
@@ -256,7 +261,7 @@ impl State {
         let Some(input_id) = output.input_id else {
             return Ok(());
         };
-        if self.output_parses.is_empty() {
+        if self.output_parses.is_empty() || self.failed.contains(&input_id) {
             return Ok(());
         }
         let effect: Option<String> = self
@@ -341,14 +346,17 @@ fn load_output(
     parse: OutputParse,
 ) -> Result<(), LogError> {
     let mut statement = connection
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT o.rowid, o.input_id, o.data, EXISTS (
                 SELECT 1 FROM metadata m WHERE m.type = 'unparsed_output'
                 AND m.output_id = o.rowid AND m.data ->> 'parse' = ?2
             )
             FROM outputs o JOIN inputs i ON i.id = o.input_id
-            WHERE i.effect = ?1 AND o.level != 'error' ORDER BY o.rowid",
-        )
+            WHERE i.effect = ?1 AND o.level != 'error' AND NOT EXISTS (
+                SELECT 1 FROM metadata m WHERE m.input_id = o.input_id AND {FAILED_INPUT_SQL}
+            )
+            ORDER BY o.rowid"
+        ))
         .sqlite()?;
     let rows = statement
         .query_map(rusqlite::params![effect, parse.as_str()], |row| {
@@ -514,6 +522,9 @@ impl LogWriter for SqliteLog {
         let mut state = self.state();
         state.check()?;
         insert_metadata(&state.connection, &metadata)?;
+        if let Some(input_id) = failed_input(&metadata) {
+            state.failed.insert(input_id);
+        }
         state.record()
     }
 
@@ -572,15 +583,16 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
     })))
 }
 
-fn query_last_for_effect(
+fn query_next_for_effect(
     connection: &Connection,
     key: &str,
+    after_id: u64,
 ) -> Result<Option<Arc<Input>>, LogError> {
     let row = connection
         .prepare_cached(
-            "SELECT id, timestamp, data, metadata, namespace, resource, action FROM inputs WHERE effect = ?1 ORDER BY id DESC LIMIT 1",
+            "SELECT id, timestamp, data, metadata, namespace, resource, action FROM inputs WHERE effect = ?1 AND id > ?2 ORDER BY id LIMIT 1",
         ).sqlite()?
-        .query_row(rusqlite::params![key], |row| {
+        .query_row(rusqlite::params![key, after_id as i64], |row| {
             let id: i64 = row.get(0)?;
             let timestamp: i64 = row.get(1)?;
             let data: String = row.get(2)?;
@@ -718,9 +730,9 @@ impl LogReader for SqliteLog {
         state.lookup(result)
     }
 
-    fn last_for_effect(&self, key: &str) -> Option<Arc<Input>> {
+    fn next_for_effect(&self, key: &str, after_id: u64) -> Option<Arc<Input>> {
         let mut state = self.state();
-        let result = query_last_for_effect(&state.connection, key);
+        let result = query_next_for_effect(&state.connection, key, after_id);
         state.lookup(result)
     }
 
@@ -867,7 +879,7 @@ mod tests {
         ))
         .unwrap();
 
-        assert_eq!(log.last_for_effect("user.post").unwrap().key, key);
+        assert_eq!(log.next_for_effect("user.post", 0).unwrap().key, key);
         assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
         let columns = log
             .query("SELECT json_array(namespace, resource, action) FROM inputs WHERE id = 1")
@@ -893,7 +905,7 @@ mod tests {
 
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
         assert_eq!(
-            log.last_for_effect("user.post").unwrap().key,
+            log.next_for_effect("user.post", 0).unwrap().key,
             crate::EffectKey::parse("user.post")
         );
         log.push_input(Input::new(
@@ -925,7 +937,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(log.last().unwrap().timestamp, timestamp);
-        assert_eq!(log.last_for_effect("ping").unwrap().timestamp, timestamp);
+        assert_eq!(log.next_for_effect("ping", 0).unwrap().timestamp, timestamp);
         let stored: i64 = log
             .query("SELECT timestamp FROM inputs")
             .unwrap()
@@ -1150,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn last_for_effect_only_returns_most_recent_matching_effect() {
+    fn next_for_effect_returns_the_earliest_matching_input_after_the_id() {
         let tmp = TempDir::new().unwrap();
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
 
@@ -1168,9 +1180,11 @@ mod tests {
             .unwrap();
         }
 
-        assert_eq!(log.last_for_effect("a").unwrap().id, 3);
-        assert_eq!(log.last_for_effect("b").unwrap().id, 2);
-        assert!(log.last_for_effect("c").is_none());
+        assert_eq!(log.next_for_effect("a", 0).unwrap().id, 1);
+        assert_eq!(log.next_for_effect("a", 1).unwrap().id, 3);
+        assert!(log.next_for_effect("a", 3).is_none());
+        assert_eq!(log.next_for_effect("b", 0).unwrap().id, 2);
+        assert!(log.next_for_effect("c", 0).is_none());
     }
 
     fn rng(seed: u64) -> Rng {

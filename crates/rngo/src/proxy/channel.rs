@@ -179,7 +179,7 @@ pub(crate) fn render(
     }
 }
 
-/// Builds a process that runs `command` through the platform shell: `sh -c` on Unix, `cmd /C` on
+/// Builds a process that runs `command` through the platform shell: `sh -c` on Unix, `cmd /S /C` on
 /// Windows (so on Windows, commands are `cmd` syntax). It is placed in its own process group, so a
 /// terminal Ctrl-C reaches rngo but not its channel subprocesses.
 pub(crate) fn shell(command: &str) -> Command {
@@ -196,9 +196,49 @@ pub(crate) fn shell(command: &str) -> Command {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         let mut cmd = Command::new("cmd");
         // `raw_arg` so std doesn't re-quote the command; `cmd` parses its own command line.
-        cmd.arg("/C").raw_arg(command);
+        cmd.args(["/S", "/C"]).raw_arg(format!("\"{command}\""));
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
         cmd
+    }
+}
+
+/// Quotes `arg` as one argument for the shell [`shell`] runs commands in: single-quoted for `sh`,
+/// double-quoted for `cmd` and the Microsoft C runtime's argument parsing. Fails on a NUL, and on
+/// Windows on a line break, which no quoting can carry.
+pub(crate) fn quote_arg(arg: &str) -> Result<String, String> {
+    if arg.contains('\0') {
+        return Err("can't quote a value containing a NUL character".into());
+    }
+    #[cfg(unix)]
+    {
+        Ok(format!("'{}'", arg.replace('\'', r"'\''")))
+    }
+    #[cfg(windows)]
+    {
+        if arg.contains(['\n', '\r']) {
+            return Err("can't quote a value containing a line break for cmd".into());
+        }
+        let mut quoted = String::from("\"");
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => backslashes += 1,
+                '"' => {
+                    quoted.extend(std::iter::repeat_n('\\', backslashes));
+                    quoted.push('"');
+                    backslashes = 0;
+                }
+                '%' => {
+                    quoted.push_str("%%cd:~,");
+                    backslashes = 0;
+                }
+                _ => backslashes = 0,
+            }
+            quoted.push(c);
+        }
+        quoted.extend(std::iter::repeat_n('\\', backslashes));
+        quoted.push('"');
+        Ok(quoted)
     }
 }
 
@@ -276,5 +316,86 @@ pub(crate) fn join_readers(readers: &mut Vec<JoinHandle<()>>) {
         if handle.is_finished() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ARG_FILE_VAR: &str = "RNGO_TEST_ARG_FILE";
+
+    /// Run by `quoted_args_reach_the_program_unchanged` in a child process: writes its last
+    /// argument to the file named by `RNGO_TEST_ARG_FILE`.
+    #[test]
+    #[ignore]
+    fn write_last_arg() {
+        if let Ok(path) = std::env::var(ARG_FILE_VAR) {
+            std::fs::write(path, std::env::args().next_back().unwrap()).unwrap();
+        }
+    }
+
+    #[test]
+    fn quoted_args_reach_the_program_unchanged() {
+        let exe = std::env::current_exe().unwrap();
+        let test = format!("{}::write_last_arg", module_path!());
+        let test = test.strip_prefix("rngo::").unwrap();
+        let mut values = vec![
+            "plain",
+            "",
+            "two words",
+            "it's",
+            "\"double\"",
+            "'single' and \"double\"",
+            "$HOME ${HOME} $(id) `id`",
+            "%PATH% %% 100%",
+            "!PATH! ^ & | < > ( ) ;",
+            r"back\slash",
+            r"trailing\",
+            r#"\"escaped\""#,
+            r#"{"a":"b c","d":[1,"it's"]}"#,
+            "héllo ✓",
+            "*?[a]",
+        ];
+        if cfg!(unix) {
+            values.push("line\nbreak");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (i, value) in values.into_iter().enumerate() {
+            let path = dir.path().join(i.to_string());
+            let command = format!(
+                "{} --ignored --exact {test} --quiet {}",
+                quote_arg(exe.to_str().unwrap()).unwrap(),
+                quote_arg(value).unwrap()
+            );
+            let status = shell(&command)
+                .env(ARG_FILE_VAR, &path)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "{command}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), value, "{command}");
+        }
+    }
+
+    #[test]
+    fn quote_arg_rejects_a_nul() {
+        assert!(quote_arg("a\0b").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quote_arg_single_quotes_for_sh() {
+        assert_eq!(quote_arg("it's").unwrap(), r"'it'\''s'");
+        assert_eq!(quote_arg("").unwrap(), "''");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quote_arg_double_quotes_for_cmd() {
+        assert_eq!(quote_arg(r#"a "b""#).unwrap(), r#""a ""b""""#);
+        assert_eq!(quote_arg(r"c\").unwrap(), r#""c\\""#);
+        assert_eq!(quote_arg("50%").unwrap(), r#""50%%cd:~,%""#);
+        assert!(quote_arg("line\nbreak").is_err());
     }
 }
