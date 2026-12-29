@@ -111,9 +111,16 @@ fn indent_continuation(message: &str) -> String {
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum BuildError {
-    #[error("failed to build simulation: {message}")]
+    #[error("failed to build {}: {message}", key.subject())]
     #[non_exhaustive]
     Simulation { key: SimulationKey, message: String },
+    #[error("failed to build `prototypes.{prototype}.{}`: {message}", key.field())]
+    #[non_exhaustive]
+    Prototype {
+        prototype: String,
+        key: PrototypePart,
+        message: String,
+    },
     #[error("failed to build `effects.{effect}{}`: {message}", key.path_suffix())]
     #[non_exhaustive]
     Effect {
@@ -151,6 +158,19 @@ impl BuildError {
     /// An error in the simulation's own settings; `key` says which.
     pub fn simulation(key: SimulationKey, message: impl Into<String>) -> Self {
         BuildError::Simulation {
+            key,
+            message: message.into(),
+        }
+    }
+
+    /// An error in the prototype named `prototype`; `key` is the part of its spec it concerns.
+    pub fn prototype(
+        prototype: impl Into<String>,
+        key: PrototypePart,
+        message: impl Into<String>,
+    ) -> Self {
+        BuildError::Prototype {
+            prototype: prototype.into(),
             key,
             message: message.into(),
         }
@@ -226,6 +246,7 @@ impl BuildError {
     pub fn message(&self) -> &str {
         match self {
             BuildError::Simulation { message, .. }
+            | BuildError::Prototype { message, .. }
             | BuildError::Effect { message, .. }
             | BuildError::Generator { message, .. }
             | BuildError::Proxy { message }
@@ -378,8 +399,39 @@ pub enum SimulationKey {
     End,
     /// The log the simulation reads earlier inputs from.
     LogReader,
-    /// A prototype's `limit`.
+}
+
+impl SimulationKey {
+    /// What an error says failed to build: the spec field, or the simulation if it isn't one.
+    fn subject(&self) -> &'static str {
+        match self {
+            SimulationKey::Start => "`start`",
+            SimulationKey::End => "`end`",
+            SimulationKey::LogReader => "simulation",
+        }
+    }
+}
+
+/// The part of a named prototype's spec an error concerns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PrototypePart {
+    /// The prototype's `start`.
+    Start,
+    /// The prototype's `end`.
+    End,
+    /// The prototype's `limit`.
     Limit,
+}
+
+impl PrototypePart {
+    fn field(self) -> &'static str {
+        match self {
+            PrototypePart::Start => "start",
+            PrototypePart::End => "end",
+            PrototypePart::Limit => "limit",
+        }
+    }
 }
 
 /// The part of an effect's spec an error concerns.

@@ -1,16 +1,29 @@
 use rngo::generator::{GeneratorEdge, GeneratorEdgeKind};
-use rngo::{BatchTarget, BuildError, ChannelError, EffectPart, SimulationKey};
+use rngo::{BatchTarget, BuildError, ChannelError, EffectPart, PrototypePart, SimulationKey};
 use std::io::ErrorKind;
 
 #[test]
 fn build_errors_built_outside_the_crate_can_be_read_back() {
-    match BuildError::simulation(SimulationKey::Limit, "limit must be positive") {
+    match BuildError::simulation(SimulationKey::Start, "bad start") {
         BuildError::Simulation {
-            key: SimulationKey::Limit,
+            key: SimulationKey::Start,
             message,
             ..
-        } => assert_eq!(message, "limit must be positive"),
+        } => assert_eq!(message, "bad start"),
         other => panic!("expected a simulation error, got {other:?}"),
+    }
+
+    match BuildError::prototype("recent", PrototypePart::Limit, "bad limit") {
+        BuildError::Prototype {
+            prototype,
+            key: PrototypePart::Limit,
+            message,
+            ..
+        } => assert_eq!(
+            (prototype.as_str(), message.as_str()),
+            ("recent", "bad limit")
+        ),
+        other => panic!("expected a prototype error, got {other:?}"),
     }
 
     match BuildError::effect("user", EffectPart::Trigger, "bad trigger") {
