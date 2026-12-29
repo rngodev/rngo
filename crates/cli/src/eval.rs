@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use uuid::Uuid;
 
@@ -22,10 +23,43 @@ pub struct EvalOptions {
     pub limit: Option<u64>,
     /// Names of the scenarios to apply to the spec, in order.
     pub scenarios: Vec<String>,
+    /// Seed to use instead of the one in the spec or its scenarios.
+    pub seed: Option<Seed>,
     /// Wait for each input's timestamp before sending it instead of sending right away.
     pub realtime: bool,
     /// Stops the eval early; it then finishes and audits what was logged.
     pub stop: StopHandle,
+}
+
+/// A seed given for one eval, parsed from a whole number or `random`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seed {
+    Fixed(u64),
+    /// A new seed for each eval.
+    Random,
+}
+
+impl Seed {
+    /// The seed to use. A random one fits in 32 bits, so it's short to retype and SQLite reads it exactly.
+    fn resolve(self) -> u64 {
+        match self {
+            Seed::Fixed(seed) => seed,
+            Seed::Random => rand::random_range(1..=u64::from(u32::MAX)),
+        }
+    }
+}
+
+impl FromStr for Seed {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text == "random" {
+            return Ok(Seed::Random);
+        }
+        text.parse()
+            .map(Seed::Fixed)
+            .map_err(|_| format!("expected a whole number up to {} or `random`", u64::MAX))
+    }
 }
 
 /// An error found with scenarios applied, so the error can say which.
@@ -64,9 +98,15 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         dry_run,
         limit,
         scenarios,
+        seed,
         realtime,
         stop,
     } = options;
+
+    let seed = seed.map(Seed::resolve);
+    if let Some(seed) = seed {
+        eprintln!("{}", style(format!("seed: {seed}")).dim().for_stderr());
+    }
 
     let Source {
         value,
@@ -83,9 +123,14 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         .into_iter()
         .fold(spec::Spec::builder(value), spec::SpecBuilder::scenario);
     let scenarios = spec_builder.scenarios().to_vec();
-    let scenario_spec = (!scenarios.is_empty())
+    let mut changed_spec = (!scenarios.is_empty())
         .then(|| spec_builder.build())
         .transpose()?;
+    if let Some(seed) = seed {
+        changed_spec
+            .get_or_insert_with(|| without_scenarios(&spec))
+            .seed = Some(seed);
+    }
     let in_scenario = |error: Box<dyn Error>| -> Box<dyn Error> {
         if scenarios.is_empty() {
             return error;
@@ -95,11 +140,11 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
             source: error,
         })
     };
-    let patched = scenario_spec.as_ref().unwrap_or(&spec);
+    let patched = changed_spec.as_ref().unwrap_or(&spec);
 
     let stdout_spec = stdout.then(|| to_stdout_channels(patched));
     let effective = stdout_spec.as_ref().unwrap_or(patched);
-    let rewritten = stdout_spec.as_ref().or(scenario_spec.as_ref());
+    let rewritten = stdout_spec.as_ref().or(changed_spec.as_ref());
 
     let simulation_builder = dialect
         .parse_simulation(patched)
@@ -124,9 +169,10 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
     let eval_dir = prepare_eval_dir(&rngo_dir, &spec, rewritten)?;
 
     let sqlite_log = Arc::new(SqliteLog::in_dir(&eval_dir)?);
-    sqlite_log.push_metadata(
-        Metadata::new("scenarios").data(serde_json::json!({ "names": scenarios })),
-    )?;
+    sqlite_log.push_metadata(Metadata::new("run").data(serde_json::json!({
+        "seed": patched.seed.unwrap_or(1),
+        "scenarios": scenarios,
+    })))?;
     sqlite_log.commit()?;
     let simulation = simulation_builder
         .log_reader(sqlite_log.clone())
@@ -460,10 +506,16 @@ fn file_name(path: &Path) -> Result<String, Box<dyn Error>> {
         .to_string())
 }
 
-/// Replaces every channel with a `stdout` one that keeps only its `format`, so no hooks run, and drops the scenarios, which were written for the original channels.
-fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
+/// A copy of `spec` with no `scenarios`, since a rewritten spec has none left to apply.
+fn without_scenarios(spec: &spec::Spec) -> spec::Spec {
     let mut spec = spec.clone();
     spec.scenarios.clear();
+    spec
+}
+
+/// Replaces every channel with a `stdout` one that keeps only its `format`, so no hooks run, and drops the scenarios, which were written for the original channels.
+fn to_stdout_channels(spec: &spec::Spec) -> spec::Spec {
+    let mut spec = without_scenarios(spec);
     for channel in spec.channels.values_mut() {
         let mut stdout = spec::Channel::new(spec::Transport::new("stdout"));
         stdout.format = channel.format.take();

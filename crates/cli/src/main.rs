@@ -44,6 +44,9 @@ enum Commands {
         /// Apply the changes the named scenario makes to the spec. Repeat to apply several in order: the last one wins
         #[arg(long = "scenario", value_name = "SCENARIO")]
         scenarios: Vec<String>,
+        /// Use this seed instead of the spec's: a whole number, or `random` to pick a new one
+        #[arg(long)]
+        seed: Option<eval::Seed>,
         /// Wait for each event's timestamp before sending it instead of sending right away
         #[arg(long)]
         realtime: bool,
@@ -102,6 +105,7 @@ fn main() {
             dry_run,
             limit,
             scenarios,
+            seed,
             realtime,
             path,
         } => match eval::eval(
@@ -111,6 +115,7 @@ fn main() {
                 dry_run,
                 limit,
                 scenarios,
+                seed,
                 realtime,
                 stop: stop_on_interrupt(),
             },
