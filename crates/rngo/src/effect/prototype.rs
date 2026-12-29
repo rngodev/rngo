@@ -1,5 +1,5 @@
 use crate::effect::bound::{Bound, BoundKind};
-use crate::error::{BuildError, BuildErrors, SimulationKey};
+use crate::error::{BuildError, BuildErrors, PrototypePart, SimulationKey};
 use jiff::Timestamp;
 
 /// A time window and an input cap, each optional; an effect takes the parts it doesn't set itself from its prototype.
@@ -73,57 +73,44 @@ impl PrototypeBuilder {
         self
     }
 
-    fn message(&self, message: &str) -> String {
-        match &self.name {
-            Some(name) => format!("prototype \"{name}\": {message}"),
-            None => message.into(),
+    /// An error in one of the bounds, which the default prototype takes from the spec's top level.
+    fn bound_error(&self, kind: BoundKind, message: impl Into<String>) -> BuildError {
+        match (&self.name, kind) {
+            (Some(name), BoundKind::Start) => {
+                BuildError::prototype(name, PrototypePart::Start, message)
+            }
+            (Some(name), BoundKind::End) => {
+                BuildError::prototype(name, PrototypePart::End, message)
+            }
+            (None, BoundKind::Start) => BuildError::simulation(SimulationKey::Start, message),
+            (None, BoundKind::End) => BuildError::simulation(SimulationKey::End, message),
         }
     }
 
     /// Resolves the prototype; errors if an expression doesn't parse, if `start` isn't before `end`, or if `limit` is 0.
     pub(crate) fn build(self) -> Result<Prototype, BuildErrors> {
         let now = self.now.unwrap_or_else(Timestamp::now);
-        let prototype = self.prototype.as_ref();
         let mut errors = vec![];
         if self.limit == Some(0) {
-            errors.push(BuildError::simulation(
-                SimulationKey::Limit,
-                self.message("limit must be at least 1"),
+            errors.push(BuildError::prototype(
+                self.name.as_deref().unwrap_or_default(),
+                PrototypePart::Limit,
+                "limit must be at least 1",
             ));
         }
-        let start = self
-            .start
-            .as_ref()
-            .map(|bound| bound.resolve(now, prototype))
-            .transpose()
-            .map_err(|e| {
-                errors.extend(
-                    e.iter()
-                        .map(|e| BuildError::simulation(SimulationKey::Start, e.message())),
-                )
-            });
-        let end = self
-            .end
-            .as_ref()
-            .map(|bound| bound.resolve(now, prototype))
-            .transpose()
-            .map_err(|e| {
-                errors.extend(
-                    e.iter()
-                        .map(|e| BuildError::simulation(SimulationKey::Start, e.message())),
-                )
-            });
-        let (Ok(start), Ok(end)) = (start, end) else {
-            return Err(errors.into());
+        let mut resolve = |bound: &Option<Bound>, kind: BoundKind| {
+            let resolved = bound.as_ref()?.resolve(now, self.prototype.as_ref());
+            resolved
+                .map_err(|e| errors.extend(e.iter().map(|e| self.bound_error(kind, e.message()))))
+                .ok()
         };
+        let start = resolve(&self.start, BoundKind::Start);
+        let end = resolve(&self.end, BoundKind::End);
 
         if let (Some(start), Some(end)) = (start, end)
             && start >= end
         {
-            errors.push(BuildError::simulation(
-                SimulationKey::Start,
-                self.message("start must be before end"),
-            ));
+            errors.push(self.bound_error(BoundKind::Start, "start must be before end"));
         }
         if !errors.is_empty() {
             return Err(errors.into());
@@ -187,6 +174,9 @@ mod tests {
             .end(Moment::Relative(SignedDuration::from_hours(24 * -60)))
             .build()
             .unwrap_err();
-        assert!(errors[0].message().contains("backwards"));
+        assert_eq!(
+            errors[0].to_string(),
+            "failed to build `prototypes.backwards.start`: start must be before end"
+        );
     }
 }

@@ -144,14 +144,10 @@ fn zero_prototype_limit_is_a_build_error() {
         .unwrap_err();
 
     assert_eq!(errors.len(), 1);
-    assert!(matches!(
-        errors[0],
-        BuildError::Simulation {
-            key: rngo::SimulationKey::Limit,
-            ..
-        }
-    ));
-    assert!(errors[0].message().contains("capped"), "{}", errors[0]);
+    assert_eq!(
+        errors[0].to_string(),
+        "failed to build `prototypes.capped.limit`: limit must be at least 1"
+    );
 }
 
 fn spec_inputs(value: serde_json::Value, scenario: Option<&str>) -> Vec<Input> {

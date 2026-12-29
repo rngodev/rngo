@@ -16,6 +16,11 @@ Each release has a section named after its version. Changes that break existing 
 ### Changed
 
 - **Breaking (Rust API):** calling `SpecBuilder::scenario` again adds a scenario instead of replacing the one given before. To migrate, call it only for the scenarios to apply.
+- **Breaking (Rust API):** an error in a named prototype's `start`, `end` or `limit` is the new `BuildError::Prototype { prototype, key, message, .. }`, whose `key` is a `PrototypePart`, instead of `BuildError::Simulation`, and `SimulationKey::Limit` is gone. To migrate, match `BuildError::Prototype` for these, with `PrototypePart::Limit` in place of `SimulationKey::Limit`. `BuildError::Simulation` still covers the top-level `start` and `end`.
+
+### Fixed
+
+- **Prototype errors say where they are.** A bad `start` or `end` on a prototype is reported at its field, e.g. ``failed to build `prototypes.recent.end`: ...``, instead of only as "failed to build simulation", and so is a top-level `start` that isn't before `end`. In Rust, an error in an `end` is no longer labelled as one in `start`.
 
 ## 0.44.0 - 2026-12-28
 

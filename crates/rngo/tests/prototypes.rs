@@ -1,4 +1,4 @@
-use rngo::Dialect;
+use rngo::{BuildError, Dialect, PrototypePart, Simulation, SimulationKey};
 use serde_json::{Value, json};
 
 fn spec(prototypes: Value, effects: Value) -> Value {
@@ -230,6 +230,88 @@ fn invalid_prototypes_are_rejected() {
             "{prototypes}: {errors:?}"
         );
     }
+}
+
+/// The build errors of a spec whose top-level `start` and `end` are those given.
+fn build_errors(start: &str, end: &str, prototypes: Value) -> Vec<BuildError> {
+    let mut value = spec(prototypes, json!({ "a": effect(None, json!({})) }));
+    value["start"] = json!(start);
+    value["end"] = json!(end);
+    Dialect::primitive()
+        .parse_simulation(&rngo::spec::from_value(value).unwrap())
+        .unwrap()
+        .standalone()
+        .unwrap_err()
+        .into_vec()
+}
+
+#[test]
+fn an_invalid_bound_names_its_prototype_and_field() {
+    let errors = build_errors(
+        "2024-01-01",
+        "2024-01-11",
+        json!({
+            "both": { "start": "bogus(", "end": "nope" },
+            "swapped": { "start": "2024-01-09", "end": "2024-01-05" },
+        }),
+    );
+    let found: Vec<_> = errors
+        .iter()
+        .map(|error| match error {
+            BuildError::Prototype { prototype, key, .. } => (prototype.as_str(), *key),
+            other => panic!("expected a prototype error, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("both", PrototypePart::Start),
+            ("both", PrototypePart::End),
+            ("swapped", PrototypePart::Start),
+        ]
+    );
+    for (error, expected) in errors.iter().zip([
+        "failed to build `prototypes.both.start`: could not compile start expression: ",
+        "failed to build `prototypes.both.end`: could not execute end expression: ",
+        "failed to build `prototypes.swapped.start`: start must be before end",
+    ]) {
+        assert!(error.to_string().starts_with(expected), "{error}");
+    }
+}
+
+#[test]
+fn a_top_level_start_after_the_end_names_the_field() {
+    let errors = build_errors("2024-01-11", "2024-01-01", json!({}));
+    assert!(matches!(
+        errors[..],
+        [BuildError::Simulation {
+            key: SimulationKey::Start,
+            ..
+        }]
+    ));
+    assert_eq!(
+        errors[0].to_string(),
+        "failed to build `start`: start must be before end"
+    );
+}
+
+#[test]
+fn an_invalid_default_bound_names_its_field() {
+    let simulation = Simulation::builder().start("nope").end("bogus(");
+    let errors = simulation.standalone().unwrap_err();
+    assert!(matches!(
+        errors.as_slice(),
+        [
+            BuildError::Simulation {
+                key: SimulationKey::Start,
+                ..
+            },
+            BuildError::Simulation {
+                key: SimulationKey::End,
+                ..
+            }
+        ]
+    ));
 }
 
 #[test]
