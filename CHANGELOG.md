@@ -4,6 +4,16 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Changed
+
+- **Breaking (CLI output):** `rngo eval` prints a header with the seed, simulated time range and scenarios, then `Setup`, `Simulation`, `Teardown` and `Audit` sections, then a one-line summary that agrees with the exit code, e.g. `✓ Passed  2 signals passed in 48.2s`. In a terminal, each hook's line updates in place as it runs. Otherwise each hook prints a line when it starts and when it finishes, and the number of inputs and outputs is printed too. To migrate a script that reads the old text, such as `(passed)` or `seed: 42`, use the exit code or [`rngo audit export`](https://rngo.dev/docs/cli/audit/export).
+- **Breaking (CLI output):** with `rngo eval --stdout`, the audit is printed to stderr, so stdout has only inputs. To migrate, read the audit from stderr or with `rngo audit export`.
+- **Breaking (Rust API):** `ProxyBuilder::on_hook` calls its closure with a `hooks::HookEvent` instead of a `&str`, each time a hook's status changes instead of only when it starts. To migrate, read the event's `channel`, `hook`, `phase`, `kind` and `status`; `HookStatus::Started` is when it used to be called.
+
+### Added
+
+- `Simulation::start` and `Simulation::end` give the time range its effects cover.
+
 ## 0.45.0 - 2026-12-29
 
 ### Added

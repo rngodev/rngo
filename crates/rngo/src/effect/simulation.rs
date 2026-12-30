@@ -18,6 +18,17 @@ impl Simulation {
     pub fn builder() -> SimulationBuilder {
         SimulationBuilder::new()
     }
+
+    /// The earliest start of any effect; `None` if there are no effects.
+    pub fn start(&self) -> Option<Timestamp> {
+        self.effects.iter().map(|effect| effect.start).min()
+    }
+
+    /// The latest end of any effect; `None` if there are no effects or one has no end.
+    pub fn end(&self) -> Option<Timestamp> {
+        let ends: Option<Vec<_>> = self.effects.iter().map(|effect| effect.end).collect();
+        ends?.into_iter().max()
+    }
 }
 
 /// Yields each effect's steps in time order; an `Err` ends the effect that failed, and callers should stop there.
@@ -281,6 +292,56 @@ mod tests {
         ) -> Result<Box<dyn Generator>, BuildErrors> {
             Ok(Box::new(AlternatingGenerator::default()))
         }
+    }
+
+    #[test]
+    fn start_and_end_span_every_effects_window() {
+        use std::sync::Arc;
+
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap();
+        let builder = |limited: bool| {
+            let builder = super::Simulation::builder()
+                .prototype("past", |p| {
+                    p.start(at("2024-01-01T00:00:00Z"))
+                        .end(at("2024-01-05T00:00:00Z"))
+                })
+                .prototype("future", |p| {
+                    p.start(at("2024-01-04T00:00:00Z"))
+                        .end(at("2024-01-09T00:00:00Z"))
+                })
+                .effect("a", |e| {
+                    e.prototype_key("future")
+                        .generator(AlternatingGeneratorBuilder)
+                })
+                .effect("b", |e| {
+                    e.prototype_key("past")
+                        .generator(AlternatingGeneratorBuilder)
+                })
+                .log_reader(Arc::new(crate::SimpleLog::new()));
+            if limited {
+                builder
+                    .prototype("limited", |p| p.start(at("2024-01-02T00:00:00Z")).limit(1))
+                    .effect("c", |e| {
+                        e.prototype_key("limited")
+                            .generator(AlternatingGeneratorBuilder)
+                    })
+            } else {
+                builder
+            }
+        };
+
+        let simulation = builder(false).build().unwrap();
+        assert_eq!(simulation.start(), Some(at("2024-01-01T00:00:00Z")));
+        assert_eq!(simulation.end(), Some(at("2024-01-09T00:00:00Z")));
+
+        let simulation = builder(true).build().unwrap();
+        assert_eq!(simulation.end(), None);
+
+        let empty = super::Simulation::builder()
+            .log_reader(Arc::new(crate::SimpleLog::new()))
+            .build()
+            .unwrap();
+        assert_eq!((empty.start(), empty.end()), (None, None));
     }
 
     #[test]
