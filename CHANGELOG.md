@@ -4,6 +4,8 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+## 0.45.0 - 2026-12-29
+
 ### Added
 
 - **Several scenarios in one eval.** `rngo eval` takes `--scenario` more than once, so the amount of data and the environment can be chosen separately, e.g. `rngo eval --scenario small --scenario ci`. They apply in the order given, and the last one to change a field wins. One given again only applies at its last position.
