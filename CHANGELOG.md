@@ -23,6 +23,7 @@ Each release has a section named after its version. Changes that break existing 
 ### Fixed
 
 - **Prototype errors say where they are.** A bad `start` or `end` on a prototype is reported at its field, e.g. ``failed to build `prototypes.recent.end`: ...``, instead of only as "failed to build simulation", and so is a top-level `start` that isn't before `end`. In Rust, an error in an `end` is no longer labelled as one in `start`.
+- **`start` and `end` expressions give exactly the time they say.** The clock's fraction of a second used to be added to an expression such as `timestamp("2024-01-01T00:00:00Z")` or `prototype.start + days(5)`, so evals with the same seed had inputs up to a second apart. `now` is also the same instant in all of a spec's prototypes and effects. Inputs' times in evals that use such expressions may move by up to a second. In Rust, an expression without `now` is no longer shifted by the difference between `SimulationBuilder::now` and the clock.
 
 ## 0.44.0 - 2026-12-28
 

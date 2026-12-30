@@ -17,6 +17,13 @@ pub(crate) fn offset_timestamp(timestamp: Timestamp, delta: SignedDuration) -> T
         })
 }
 
+/// The instant `seconds` and `nanos` after 1970, clamped like [`offset_timestamp`].
+fn clamped_timestamp(seconds: i64, nanos: u32) -> Timestamp {
+    let delta =
+        SignedDuration::from_secs(seconds).saturating_add(SignedDuration::from_nanos(nanos.into()));
+    offset_timestamp(Timestamp::UNIX_EPOCH, delta)
+}
+
 #[derive(Clone, Debug)]
 pub enum Moment {
     Absolute(Timestamp),
@@ -25,7 +32,10 @@ pub enum Moment {
 
 impl Moment {
     pub fn parser<'a>() -> MomentParser<'a> {
-        MomentParser { prototype: None }
+        MomentParser {
+            now: None,
+            prototype: None,
+        }
     }
 
     pub fn resolve(self, now: Timestamp) -> Timestamp {
@@ -49,10 +59,17 @@ impl From<SignedDuration> for Moment {
 }
 
 pub struct MomentParser<'a> {
+    now: Option<Timestamp>,
     prototype: Option<&'a Prototype>,
 }
 
 impl<'a> MomentParser<'a> {
+    /// The instant expressions see as `now`; defaults to the current time at each parse.
+    pub(crate) fn now(mut self, now: Timestamp) -> Self {
+        self.now = Some(now);
+        self
+    }
+
     /// Lets expressions refer to `prototype.start` and `prototype.end`, whichever the prototype has.
     pub(crate) fn prototype(mut self, prototype: &'a Prototype) -> Self {
         self.prototype = Some(prototype);
@@ -60,7 +77,8 @@ impl<'a> MomentParser<'a> {
     }
 
     /// Parses `expr`: a date, a date and time (in UTC unless it has an offset or a named time zone),
-    /// or a CEL expression that gives a time or a duration from now. Errors are at `field_name`.
+    /// or a CEL expression that gives a time or a duration from now. The moment is relative only for a
+    /// duration or an expression that mentions `now`. Errors are at `field_name`.
     pub fn parse(&self, field_name: &str, expr: &str) -> Result<Moment, ParseErrors> {
         let invalid = |message: String| -> ParseErrors {
             ParseError::invalid(message)
@@ -79,41 +97,53 @@ impl<'a> MomentParser<'a> {
             None => {}
         }
 
-        let now = Timestamp::now();
+        let now = self.now.unwrap_or_else(Timestamp::now);
         let result = self.evaluate(field_name, expr, now);
-        if !matches!(result, Ok(Value::Timestamp(_) | Value::Duration(_)))
+        if !matches!(result, Ok((Value::Timestamp(_) | Value::Duration(_), _)))
             && let Some(reason) = mistyped_date(expr)
         {
             return Err(invalid_date(reason));
         }
 
-        let result_secs = match result.map_err(invalid)? {
-            Value::Timestamp(dt) => dt.timestamp(),
-            Value::Duration(d) => now.as_second().saturating_add(d.num_seconds()),
-            Value::Int(_) | Value::UInt(_) | Value::Float(_) => {
-                return Err(invalid(format!(
-                    "{field_name} is a plain number; it must be {FORMS}"
-                )));
+        let (value, mentions_now) = result.map_err(invalid)?;
+        match value {
+            Value::Timestamp(dt) => {
+                let at = clamped_timestamp(dt.timestamp(), dt.timestamp_subsec_nanos());
+                Ok(if mentions_now {
+                    Moment::Relative(now.duration_until(at))
+                } else {
+                    Moment::Absolute(at)
+                })
             }
-            _ => return Err(invalid(format!("{field_name} must be {FORMS}"))),
-        };
-
-        Ok(Moment::Relative(SignedDuration::from_secs(
-            result_secs.saturating_sub(now.as_second()),
-        )))
+            Value::Duration(d) => Ok(Moment::Relative(SignedDuration::new(
+                d.num_seconds(),
+                d.subsec_nanos(),
+            ))),
+            Value::Int(_) | Value::UInt(_) | Value::Float(_) => Err(invalid(format!(
+                "{field_name} is a plain number; it must be {FORMS}"
+            ))),
+            _ => Err(invalid(format!("{field_name} must be {FORMS}"))),
+        }
     }
 
-    /// The value of the CEL expression `expr`, or why it has none.
-    fn evaluate(&self, field_name: &str, expr: &str, now: Timestamp) -> Result<Value, String> {
+    /// The value of the CEL expression `expr` and whether it mentions `now`, or why it has no value.
+    fn evaluate(
+        &self,
+        field_name: &str,
+        expr: &str,
+        now: Timestamp,
+    ) -> Result<(Value, bool), String> {
         let mut context = Context::default();
         context.with_time().with_now(now);
         if let Some(prototype) = self.prototype {
             context.with_prototype(prototype.start, prototype.end);
         };
-        Program::compile(expr)
-            .map_err(|e| format!("could not compile {field_name} expression: {e}"))?
+        let program = Program::compile(expr)
+            .map_err(|e| format!("could not compile {field_name} expression: {e}"))?;
+        let value = program
             .execute(&context)
-            .map_err(|e| format!("could not execute {field_name} expression: {e}"))
+            .map_err(|e| format!("could not execute {field_name} expression: {e}"))?;
+        Ok((value, program.references().has_variable("now")))
     }
 }
 
@@ -211,24 +241,20 @@ mod tests {
         };
         let parser = Moment::parser().prototype(&prototype);
 
-        // bare start/end resolve to their respective datetimes
-        assert!(matches!(
-            parser.parse("field", "prototype.start").unwrap(),
-            Moment::Relative(_)
-        ));
-        assert!(matches!(
-            parser.parse("field", "prototype.end").unwrap(),
-            Moment::Relative(_)
-        ));
-
-        // arithmetic with durations works naturally since they are timestamps
-        let before = Timestamp::now().as_second();
-        let moment = parser.parse("field", "prototype.end + days(20)").unwrap();
-        let after = Timestamp::now().as_second();
-        let target = end_dt.as_second() + 20 * 86_400;
-        assert!(
-            matches!(moment, Moment::Relative(d) if (target - after..=target - before).contains(&d.as_secs()))
-        );
+        for (expr, expected) in [
+            ("prototype.start", start_dt),
+            ("prototype.end", end_dt),
+            (
+                "prototype.end + days(20)",
+                end_dt + SignedDuration::from_hours(24 * 20),
+            ),
+        ] {
+            let moment = parser.parse("field", expr).unwrap();
+            assert!(
+                matches!(moment, Moment::Absolute(at) if at == expected),
+                "{expr}: {moment:?}"
+            );
+        }
     }
 
     #[test]
@@ -327,14 +353,49 @@ mod tests {
     }
 
     #[test]
-    fn expressions_that_give_a_time_or_duration_work() {
-        for text in [
-            "now",
-            "now - days(30)",
-            "days(-30)",
-            "timestamp(\"2024-01-01T00:00:00Z\")",
+    fn an_expression_without_now_is_exactly_the_time_it_gives() {
+        for (expr, expected) in [
+            (
+                "timestamp(\"2024-01-01T00:00:00Z\")",
+                "2024-01-01T00:00:00Z",
+            ),
+            (
+                "timestamp(\"2024-01-01T00:00:00.500Z\") + days(1)",
+                "2024-01-02T00:00:00.500Z",
+            ),
+            (
+                "timestamp(\"1969-12-31T23:59:59.250Z\")",
+                "1969-12-31T23:59:59.250Z",
+            ),
         ] {
-            assert!(matches!(parse(text), Ok(Moment::Relative(_))), "{text}");
+            let expected = expected.parse::<Timestamp>().unwrap();
+            let moment = parse(expr).unwrap();
+            assert!(
+                matches!(moment, Moment::Absolute(at) if at == expected),
+                "{expr}: {moment:?}"
+            );
         }
+    }
+
+    #[test]
+    fn a_duration_or_an_expression_with_now_is_exactly_relative() {
+        for (expr, expected) in [
+            ("now", SignedDuration::ZERO),
+            ("now - days(30)", SignedDuration::from_hours(-24 * 30)),
+            ("days(-30)", SignedDuration::from_hours(-24 * 30)),
+            ("duration(\"-1500ms\")", SignedDuration::from_millis(-1500)),
+        ] {
+            let moment = parse(expr).unwrap();
+            assert!(
+                matches!(moment, Moment::Relative(delta) if delta == expected),
+                "{expr}: {moment:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_time_too_late_to_represent_is_clamped() {
+        let moment = parse("timestamp(\"9999-12-31T23:00:00Z\")").unwrap();
+        assert!(matches!(moment, Moment::Absolute(at) if at == Timestamp::MAX));
     }
 }

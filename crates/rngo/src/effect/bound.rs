@@ -94,7 +94,7 @@ impl Bound {
         let moment = match &self.value {
             BoundValue::Moment(moment) => moment.clone(),
             BoundValue::Expression(expression) => {
-                let mut parser = Moment::parser();
+                let mut parser = Moment::parser().now(now);
                 if let Some(prototype) = prototype {
                     parser = parser.prototype(prototype);
                 }

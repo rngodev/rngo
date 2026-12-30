@@ -1,4 +1,5 @@
-use rngo::{BuildError, Dialect, PrototypePart, Simulation, SimulationKey};
+use jiff::Timestamp;
+use rngo::{BuildError, Dialect, PrototypePart, Simulation, SimulationKey, Step};
 use serde_json::{Value, json};
 
 fn spec(prototypes: Value, effects: Value) -> Value {
@@ -392,4 +393,71 @@ fn an_unknown_prototype_channel_is_reported_once_on_the_prototype() {
     let errors = proxy_errors(value);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].starts_with("prototypes.p.channel:"), "{errors:?}");
+}
+
+/// The timestamp of every input `value` gives, with `now` at an instant that isn't a whole second.
+fn timestamps(value: Value) -> Vec<Timestamp> {
+    let spec = rngo::spec::from_value(value).unwrap();
+    Dialect::primitive()
+        .parse_simulation(&spec)
+        .unwrap()
+        .now("2024-02-01T10:00:00.804Z".parse().unwrap())
+        .standalone()
+        .unwrap()
+        .filter_map(|step| match step.unwrap() {
+            Step::Input(input) => Some(input.timestamp),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_expression_gives_the_same_times_as_the_date_it_stands_for() {
+    let top_level = |start: &str, end: &str| {
+        let mut value = spec(json!({}), json!({ "a": effect(None, json!({})) }));
+        value["start"] = json!(start);
+        value["end"] = json!(end);
+        value
+    };
+    let in_prototype = |start: &str, end: &str| {
+        spec(
+            json!({ "p": { "start": start, "end": end } }),
+            json!({ "a": effect(Some("p"), json!({})) }),
+        )
+    };
+    let in_effect = |start: &str, end: &str| {
+        spec(
+            json!({}),
+            json!({ "a": effect(None, json!({ "start": start, "end": end })) }),
+        )
+    };
+
+    let fixed = (
+        "timestamp(\"2024-01-03T00:00:00Z\")",
+        "2024-01-03T00:00:00Z",
+    );
+    let relative = ("now - days(3)", "2024-01-29T10:00:00.804Z");
+    for (expression, date) in [fixed, relative] {
+        let end = "2024-02-20";
+        for build in [
+            &top_level as &dyn Fn(&str, &str) -> Value,
+            &in_prototype,
+            &in_effect,
+        ] {
+            let expected = timestamps(build(date, end));
+            assert!(!expected.is_empty());
+            assert_eq!(timestamps(build(expression, end)), expected, "{expression}");
+        }
+    }
+
+    for build in [&in_prototype as &dyn Fn(&str, &str) -> Value, &in_effect] {
+        assert_eq!(
+            timestamps(build("prototype.start + days(5)", "prototype.end")),
+            timestamps(build("2024-01-06", "2024-01-11"))
+        );
+        assert_eq!(
+            timestamps(build("prototype.start", "prototype.end - days(2)")),
+            timestamps(build("2024-01-01", "2024-01-09"))
+        );
+    }
 }
