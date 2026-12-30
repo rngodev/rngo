@@ -58,7 +58,7 @@ fn weeks(n: i64) -> Result<Value, ExecutionError> {
     Ok(duration_value(n * 604_800))
 }
 fn months(n: i64) -> Result<Value, ExecutionError> {
-    Ok(duration_value(n * 2_419_200))
+    Ok(duration_value(n * 2_592_000))
 }
 fn years(n: i64) -> Result<Value, ExecutionError> {
     Ok(duration_value(n * 31_536_000))
@@ -118,7 +118,7 @@ impl CelContextExt for Context<'static> {
         let _ = self.add_variable("week", duration_value(604_800));
 
         self.add_function("months", months);
-        let _ = self.add_variable("month", duration_value(2_419_200));
+        let _ = self.add_variable("month", duration_value(2_592_000));
 
         self.add_function("years", years);
         let _ = self.add_variable("year", duration_value(31_536_000));
@@ -205,7 +205,7 @@ mod tests {
         assert_eq!(duration(&ctx, "hour"), 3_600);
         assert_eq!(duration(&ctx, "day"), 86_400);
         assert_eq!(duration(&ctx, "week"), 604_800);
-        assert_eq!(duration(&ctx, "month"), 2_419_200);
+        assert_eq!(duration(&ctx, "month"), 2_592_000);
         assert_eq!(duration(&ctx, "year"), 31_536_000);
     }
 
@@ -219,7 +219,7 @@ mod tests {
         assert_eq!(duration(&ctx, "hours(3)"), 10_800);
         assert_eq!(duration(&ctx, "days(1)"), 86_400);
         assert_eq!(duration(&ctx, "weeks(1)"), 604_800);
-        assert_eq!(duration(&ctx, "months(1)"), 2_419_200);
+        assert_eq!(duration(&ctx, "months(1)"), 2_592_000);
         assert_eq!(duration(&ctx, "years(1)"), 31_536_000);
     }
 
