@@ -3,6 +3,8 @@
 //! simulations from Rust, use the [`rngo`](https://docs.rs/rngo) crate.
 
 #[doc(hidden)]
+pub mod audit;
+#[doc(hidden)]
 pub mod eval;
 #[doc(hidden)]
 pub mod init;

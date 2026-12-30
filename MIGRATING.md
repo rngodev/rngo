@@ -53,6 +53,10 @@ scenarios:
 
 An unknown field on an effect, a trigger object, a scenario, a channel or a custom generator is rejected rather than ignored. Such a field never did anything, so remove it, or fix the typo it hides (`limt` for `limit`, `chanel` for `channel`).
 
+A `start` or `end` is a date, a date and time, or an expression that gives a time. If `rngo` says one is a plain number, write it as a date and time (`2024-01-01T00:00:00Z` for `1704067200`). A time with no zone, as in `2024-01-01 10:00`, is in UTC; it used to be dropped, so remove it to keep starting at midnight.
+
+A `month` in an expression is 30 days; it used to be 28. To keep the old length, write `days(28)` for `month` and `weeks(4 * n)` for `months(n)`, e.g. `weeks(24)` for `months(6)`.
+
 ## Log
 
 A log (`log.sqlite`) records the version of its table layout, which the [log reference](https://rngo.dev/docs/reference/log) documents. `rngo` opens only logs of the version it writes, and reports a log of another version, or one written before logs were versioned, without changing it. SQL signals written against one version may need updating for the next.

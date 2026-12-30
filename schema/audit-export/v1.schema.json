@@ -1,0 +1,456 @@
+{
+  "$defs": {
+    "Effect": {
+      "properties": {
+        "failed": {
+          "description": "How many of them failed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inputs": {
+          "description": "How many inputs it sent.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "inputs",
+        "failed"
+      ],
+      "type": "object"
+    },
+    "ErrorOutput": {
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel",
+        "error"
+      ],
+      "type": "object"
+    },
+    "ErrorOutputList": {
+      "description": "Part of a list, and how long the whole list is.",
+      "properties": {
+        "items": {
+          "description": "The ones listed, in the order they happened.",
+          "items": {
+            "$ref": "#/$defs/ErrorOutput"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many there were, including any not listed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "items"
+      ],
+      "type": "object"
+    },
+    "Eval": {
+      "description": "Which eval it was, and how it went.",
+      "properties": {
+        "ended_at": {
+          "description": "When it ended, in RFC 3339 format. Null if its log doesn't say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it broke or stopped early, if it ended with an error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The name of its directory.",
+          "type": "string"
+        },
+        "scenarios": {
+          "description": "The scenarios applied, in order. Null if its log doesn't say.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "The seed it used. Null if its log doesn't say.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "started_at": {
+          "description": "When it started, in RFC 3339 format. Null if its log doesn't say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/Status"
+        }
+      },
+      "required": [
+        "id",
+        "status",
+        "error",
+        "seed",
+        "scenarios",
+        "started_at",
+        "ended_at"
+      ],
+      "type": "object"
+    },
+    "FailedHook": {
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "errors": {
+          "$ref": "#/$defs/stringList",
+          "description": "The last things it reported at `warning` or `error` level, which includes its stderr."
+        },
+        "hook": {
+          "type": "string"
+        },
+        "phase": {
+          "description": "`setup` or `teardown`.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "What went wrong.",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/HookType"
+        }
+      },
+      "required": [
+        "channel",
+        "hook",
+        "type",
+        "phase",
+        "reason",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "FailedHookList": {
+      "description": "Part of a list, and how long the whole list is.",
+      "properties": {
+        "items": {
+          "description": "The ones listed, in the order they happened.",
+          "items": {
+            "$ref": "#/$defs/FailedHook"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many there were, including any not listed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "items"
+      ],
+      "type": "object"
+    },
+    "FailedInput": {
+      "properties": {
+        "channel": {
+          "description": "The channel it was sent to. Null if its log doesn't say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data": {
+          "description": "The input's data as JSON text. Text cut short ends in `…`.",
+          "type": "string"
+        },
+        "effect": {
+          "type": "string"
+        },
+        "errors": {
+          "$ref": "#/$defs/stringList",
+          "description": "The first things it reported at `error` level."
+        },
+        "input_id": {
+          "description": "The input's `id` in the log.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_id",
+        "effect",
+        "channel",
+        "data",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "FailedInputList": {
+      "description": "Part of a list, and how long the whole list is.",
+      "properties": {
+        "items": {
+          "description": "The ones listed, in the order they happened.",
+          "items": {
+            "$ref": "#/$defs/FailedInput"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many there were, including any not listed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "items"
+      ],
+      "type": "object"
+    },
+    "Failures": {
+      "properties": {
+        "hooks": {
+          "$ref": "#/$defs/FailedHookList",
+          "description": "The first hooks that failed, including services that exited early."
+        },
+        "inputs": {
+          "$ref": "#/$defs/FailedInputList",
+          "description": "The first inputs that failed: their command exited with an error or, on a channel that runs no\ncommand for each input, they caused an error output."
+        },
+        "outputs": {
+          "$ref": "#/$defs/ErrorOutputList",
+          "description": "The first error outputs tied to no input or hook."
+        }
+      },
+      "required": [
+        "inputs",
+        "hooks",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "HookType": {
+      "description": "What a hook runs. A failed `service` is one that exited early.",
+      "enum": [
+        "command",
+        "service",
+        "wait"
+      ],
+      "type": "string"
+    },
+    "OutputCount": {
+      "properties": {
+        "channel": {
+          "type": "string"
+        },
+        "count": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "description": "`info`, `warning` or `error`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel",
+        "level",
+        "count"
+      ],
+      "type": "object"
+    },
+    "Signal": {
+      "properties": {
+        "error": {
+          "description": "Why it couldn't be evaluated.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expectation": {
+          "description": "The expression its value was checked against, if it has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SignalStatus"
+        },
+        "value": {
+          "description": "The query's result. Null if it errored."
+        }
+      },
+      "required": [
+        "name",
+        "status",
+        "value",
+        "expectation",
+        "error"
+      ],
+      "type": "object"
+    },
+    "SignalStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "passed",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "errored",
+          "description": "It couldn't be evaluated.",
+          "type": "string"
+        },
+        {
+          "const": "unchecked",
+          "description": "It has no expectation, so it can't pass or fail.",
+          "type": "string"
+        }
+      ]
+    },
+    "Status": {
+      "description": "How an eval ended.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "It finished, and every expectation held.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It finished, but a signal failed or errored, or a service exited early.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "It was interrupted.",
+          "type": "string"
+        },
+        {
+          "const": "errored",
+          "description": "It broke before it could finish.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Its log doesn't say: it was killed, is still running, or ran with an older rngo.",
+          "type": "string"
+        }
+      ]
+    },
+    "stringList": {
+      "description": "Part of a list, and how long the whole list is.",
+      "properties": {
+        "items": {
+          "description": "The ones listed, in the order they happened.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many there were, including any not listed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "total",
+        "items"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The results of one eval.",
+  "properties": {
+    "effects": {
+      "description": "Each effect that sent an input, by name.",
+      "items": {
+        "$ref": "#/$defs/Effect"
+      },
+      "type": "array"
+    },
+    "eval": {
+      "$ref": "#/$defs/Eval"
+    },
+    "failures": {
+      "$ref": "#/$defs/Failures",
+      "description": "What went wrong along the way. An eval can pass with failures, since only its signals and\nservices decide that."
+    },
+    "outputs": {
+      "description": "How many outputs each channel logged at each level, including those of its hooks.",
+      "items": {
+        "$ref": "#/$defs/OutputCount"
+      },
+      "type": "array"
+    },
+    "signals": {
+      "description": "The result of each signal, in the order they ran.",
+      "items": {
+        "$ref": "#/$defs/Signal"
+      },
+      "type": "array"
+    },
+    "version": {
+      "const": 1,
+      "description": "The version of this format.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "eval",
+    "signals",
+    "failures",
+    "effects",
+    "outputs"
+  ],
+  "title": "Export",
+  "type": "object"
+}

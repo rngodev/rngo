@@ -1,4 +1,5 @@
-use rngo::Dialect;
+use jiff::Timestamp;
+use rngo::{BuildError, Dialect, PrototypePart, Simulation, SimulationKey, Step};
 use serde_json::{Value, json};
 
 fn spec(prototypes: Value, effects: Value) -> Value {
@@ -232,6 +233,116 @@ fn invalid_prototypes_are_rejected() {
     }
 }
 
+/// The build errors of a spec whose top-level `start` and `end` are those given.
+fn build_errors(start: &str, end: &str, prototypes: Value) -> Vec<BuildError> {
+    let mut value = spec(prototypes, json!({ "a": effect(None, json!({})) }));
+    value["start"] = json!(start);
+    value["end"] = json!(end);
+    Dialect::primitive()
+        .parse_simulation(&rngo::spec::from_value(value).unwrap())
+        .unwrap()
+        .standalone()
+        .unwrap_err()
+        .into_vec()
+}
+
+#[test]
+fn an_invalid_bound_names_its_prototype_and_field() {
+    let errors = build_errors(
+        "2024-01-01",
+        "2024-01-11",
+        json!({
+            "both": { "start": "bogus(", "end": "nope" },
+            "swapped": { "start": "2024-01-09", "end": "2024-01-05" },
+        }),
+    );
+    let found: Vec<_> = errors
+        .iter()
+        .map(|error| match error {
+            BuildError::Prototype { prototype, key, .. } => (prototype.as_str(), *key),
+            other => panic!("expected a prototype error, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("both", PrototypePart::Start),
+            ("both", PrototypePart::End),
+            ("swapped", PrototypePart::Start),
+        ]
+    );
+    for (error, expected) in errors.iter().zip([
+        "failed to build `prototypes.both.start`: could not compile start expression: ",
+        "failed to build `prototypes.both.end`: could not execute end expression: ",
+        "failed to build `prototypes.swapped.start`: start must be before end",
+    ]) {
+        assert!(error.to_string().starts_with(expected), "{error}");
+    }
+}
+
+#[test]
+fn a_top_level_start_after_the_end_names_the_field() {
+    let errors = build_errors("2024-01-11", "2024-01-01", json!({}));
+    assert!(matches!(
+        errors[..],
+        [BuildError::Simulation {
+            key: SimulationKey::Start,
+            ..
+        }]
+    ));
+    assert_eq!(
+        errors[0].to_string(),
+        "failed to build `start`: start must be before end"
+    );
+}
+
+#[test]
+fn an_invalid_default_bound_names_its_field() {
+    let simulation = Simulation::builder().start("nope").end("bogus(");
+    let errors = simulation.standalone().unwrap_err();
+    assert!(matches!(
+        errors.as_slice(),
+        [
+            BuildError::Simulation {
+                key: SimulationKey::Start,
+                ..
+            },
+            BuildError::Simulation {
+                key: SimulationKey::End,
+                ..
+            }
+        ]
+    ));
+}
+
+#[test]
+fn a_mistyped_date_is_an_error_wherever_it_is() {
+    for field in ["start", "end"] {
+        for date in ["2024-13-01", "2024/01/01", "2024-01-01T25:00:00Z"] {
+            let mut top_level = spec(json!({}), json!({ "a": effect(None, json!({})) }));
+            top_level[field] = json!(date);
+            let in_prototype = spec(
+                json!({ "p": { field: date } }),
+                json!({ "a": effect(None, json!({})) }),
+            );
+            let in_effect = spec(
+                json!({}),
+                json!({ "a": effect(None, json!({ field: date })) }),
+            );
+            for (value, path) in [
+                (top_level, field.to_string()),
+                (in_prototype, format!("prototypes.p.{field}")),
+                (in_effect, format!("effects.a.{field}")),
+            ] {
+                let errors = errors(value);
+                assert_eq!(errors.len(), 1, "{errors:?}");
+                let expected = format!("`{path}`: \"{date}\" isn't a valid date: ");
+                assert!(errors[0].contains(&expected), "{errors:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn an_unknown_prototype_names_the_effect_and_the_prototype() {
     let value = spec(json!({}), json!({ "a": effect(Some("nope"), json!({})) }));
@@ -282,4 +393,71 @@ fn an_unknown_prototype_channel_is_reported_once_on_the_prototype() {
     let errors = proxy_errors(value);
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].starts_with("prototypes.p.channel:"), "{errors:?}");
+}
+
+/// The timestamp of every input `value` gives, with `now` at an instant that isn't a whole second.
+fn timestamps(value: Value) -> Vec<Timestamp> {
+    let spec = rngo::spec::from_value(value).unwrap();
+    Dialect::primitive()
+        .parse_simulation(&spec)
+        .unwrap()
+        .now("2024-02-01T10:00:00.804Z".parse().unwrap())
+        .standalone()
+        .unwrap()
+        .filter_map(|step| match step.unwrap() {
+            Step::Input(input) => Some(input.timestamp),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_expression_gives_the_same_times_as_the_date_it_stands_for() {
+    let top_level = |start: &str, end: &str| {
+        let mut value = spec(json!({}), json!({ "a": effect(None, json!({})) }));
+        value["start"] = json!(start);
+        value["end"] = json!(end);
+        value
+    };
+    let in_prototype = |start: &str, end: &str| {
+        spec(
+            json!({ "p": { "start": start, "end": end } }),
+            json!({ "a": effect(Some("p"), json!({})) }),
+        )
+    };
+    let in_effect = |start: &str, end: &str| {
+        spec(
+            json!({}),
+            json!({ "a": effect(None, json!({ "start": start, "end": end })) }),
+        )
+    };
+
+    let fixed = (
+        "timestamp(\"2024-01-03T00:00:00Z\")",
+        "2024-01-03T00:00:00Z",
+    );
+    let relative = ("now - days(3)", "2024-01-29T10:00:00.804Z");
+    for (expression, date) in [fixed, relative] {
+        let end = "2024-02-20";
+        for build in [
+            &top_level as &dyn Fn(&str, &str) -> Value,
+            &in_prototype,
+            &in_effect,
+        ] {
+            let expected = timestamps(build(date, end));
+            assert!(!expected.is_empty());
+            assert_eq!(timestamps(build(expression, end)), expected, "{expression}");
+        }
+    }
+
+    for build in [&in_prototype as &dyn Fn(&str, &str) -> Value, &in_effect] {
+        assert_eq!(
+            timestamps(build("prototype.start + days(5)", "prototype.end")),
+            timestamps(build("2024-01-06", "2024-01-11"))
+        );
+        assert_eq!(
+            timestamps(build("prototype.start", "prototype.end - days(2)")),
+            timestamps(build("2024-01-01", "2024-01-09"))
+        );
+    }
 }

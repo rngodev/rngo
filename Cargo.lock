@@ -996,6 +996,7 @@ checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -1654,15 +1655,29 @@ dependencies = [
  "indexmap",
  "jiff",
  "junction",
+ "rand",
  "rngo",
+ "rngo-cli",
+ "roxmltree",
  "rusqlite",
+ "schemars",
  "semver",
+ "serde",
  "serde_json",
  "serde_yaml",
  "tempfile",
  "ureq",
  "uuid",
  "zip",
+]
+
+[[package]]
+name = "roxmltree"
+version = "0.21.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

@@ -21,8 +21,8 @@ pub use effect::simulation::{Simulation, SimulationBuilder, StandaloneSimulation
 pub use effect::{EffectKey, Input, SkippedInput, Step, generator};
 pub use error::{
     BatchTarget, BuildError, BuildErrors, ChannelError, EffectPart, FormatError, LogError,
-    ParseError, ParseErrorKind, ParseErrors, ProxyError, SignalError, SimulationError,
-    SimulationKey,
+    ParseError, ParseErrorKind, ParseErrors, PrototypePart, ProxyError, SignalError,
+    SimulationError, SimulationKey,
 };
 pub use log::{InputFilter, LogReader, LogWriter, Metadata, SimpleLog, SqliteLog};
 pub use proxy::output::{Level, Output};

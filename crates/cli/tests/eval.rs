@@ -3,7 +3,7 @@
 
 use jiff::Timestamp;
 use rngo::StopHandle;
-use rngo_cli::eval::{EvalOptions, eval};
+use rngo_cli::eval::{EvalOptions, Seed, eval};
 use rngo_cli::report::format_error;
 use serde_json::json;
 use std::fs;
@@ -883,6 +883,7 @@ fn run_returns_false_when_a_signal_fails() {
 
     let passed = eval(Some(base), EvalOptions::default()).unwrap();
     assert!(!passed, "eval should fail when a signal's expect fails");
+    assert_eq!(logged_outcome(base), ("failed".into(), None));
 }
 
 #[test]
@@ -1044,6 +1045,30 @@ fn dry_run_does_not_persist_or_run_channels() {
         !output.exists(),
         "dry eval should not invoke channel side effects"
     );
+}
+
+#[test]
+fn dry_run_reports_a_mistyped_date() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "start": "2024-13-01",
+            "effects": {
+                "ping": { "generator": { "type": "constant", "value": "x" } }
+            }
+        }),
+    );
+
+    let options = EvalOptions {
+        dry_run: true,
+        ..Default::default()
+    };
+    let error = eval(Some(base), options).unwrap_err().to_string();
+    let expected = "failed to parse `start`: \"2024-13-01\" isn't a valid date: ";
+    assert!(error.starts_with(expected), "{error}");
 }
 
 #[test]
@@ -1499,6 +1524,7 @@ fn stopping_a_waiting_run_still_audits_it() {
     stopper.join().unwrap();
 
     assert!(!succeeded, "an interrupted eval reports failure");
+    assert_eq!(logged_outcome(base), ("stopped".into(), None));
 
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
 
@@ -1615,7 +1641,7 @@ fn a_scenario_patches_the_spec_and_records_the_rewritten_spec() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("later".into()),
+            scenarios: vec!["later".into()],
             ..Default::default()
         },
     )
@@ -1654,7 +1680,7 @@ fn printed_dry_run_error(base: &Path, scenario: Option<&str>) -> String {
     let error = eval(
         Some(base),
         EvalOptions {
-            scenario: scenario.map(Into::into),
+            scenarios: scenario.into_iter().map(Into::into).collect(),
             dry_run: true,
             ..Default::default()
         },
@@ -1707,7 +1733,7 @@ fn unknown_scenario_is_an_error() {
     let error = eval(
         Some(base),
         EvalOptions {
-            scenario: Some("nope".into()),
+            scenarios: vec!["nope".into()],
             dry_run: true,
             ..Default::default()
         },
@@ -1718,6 +1744,258 @@ fn unknown_scenario_is_an_error() {
             .to_string()
             .contains("the spec defines no scenario \"nope\"")
     );
+}
+
+/// The `run` rows of the last eval's log, without the time each started.
+fn logged_runs(base: &Path) -> Vec<serde_json::Value> {
+    let mut runs = metadata_rows(base, "run");
+    for run in &mut runs {
+        let started_at = run.as_object_mut().unwrap().remove("started_at").unwrap();
+        let age = Timestamp::now().as_millisecond() - started_at.as_i64().unwrap();
+        assert!((0..60_000).contains(&age), "{age}");
+    }
+    runs
+}
+
+/// How the last eval ended: its status and error.
+fn logged_outcome(base: &Path) -> (String, Option<String>) {
+    let outcomes = metadata_rows(base, "outcome");
+    let [outcome] = outcomes.as_slice() else {
+        panic!("expected one outcome: {outcomes:?}");
+    };
+    let run = &metadata_rows(base, "run")[0];
+    assert!(outcome["ended_at"].as_i64() >= run["started_at"].as_i64());
+    (
+        outcome["status"].as_str().unwrap().to_string(),
+        outcome["error"].as_str().map(ToString::to_string),
+    )
+}
+
+#[test]
+fn several_scenarios_apply_in_order_and_are_logged_without_repeats() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+    write_scenario(
+        base,
+        "latest",
+        json!({ "seed": 7, "prototypes": { "late": { "start": "2024-01-10" } } }),
+    );
+    let run = |names: &[&str]| {
+        eval(
+            Some(base),
+            EvalOptions {
+                scenarios: names.iter().map(ToString::to_string).collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rewritten: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(base.join(".rngo/evals/last/spec.rewritten.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rewritten["seed"], 7);
+        rewritten["prototypes"]["late"]["start"].clone()
+    };
+
+    assert_eq!(run(&["later", "latest"]), "2024-01-10");
+    assert_eq!(
+        logged_runs(base),
+        [json!({ "seed": 7, "scenarios": ["later", "latest"] })]
+    );
+    assert_eq!(run(&["later", "latest", "later"]), "2024-01-09");
+    assert_eq!(
+        logged_runs(base),
+        [json!({ "seed": 7, "scenarios": ["latest", "later"] })]
+    );
+}
+
+#[test]
+fn an_eval_without_scenarios_logs_an_empty_list() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_prototype_fixture(base);
+
+    eval(Some(base), EvalOptions::default()).unwrap();
+
+    assert_eq!(logged_runs(base), [json!({ "seed": 1, "scenarios": [] })]);
+}
+
+#[test]
+fn an_eval_whose_setup_fails_still_logs_its_seed_and_scenarios() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(base, json!({}));
+    write_scenario(
+        base,
+        "broken",
+        json!({ "channels": { "db": { "hooks": { "fail": hook("setup", command("exit 3")) } } } }),
+    );
+
+    eval(
+        Some(base),
+        EvalOptions {
+            scenarios: vec!["broken".into()],
+            seed: Some(Seed::Fixed(9)),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        logged_runs(base),
+        [json!({ "seed": 9, "scenarios": ["broken"] })]
+    );
+}
+
+/// A spec with fixed bounds whose `roll` effect draws random numbers, with `extra` added to it.
+fn write_random_fixture(base: &Path, extra: serde_json::Value) {
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    let mut spec = json!({
+        "start": "2024-01-01",
+        "end": "2024-01-11",
+        "effects": { "roll": {
+            "channel": "out",
+            "trigger": "hz(1, day)",
+            "generator": { "type": "number", "minimum": 1, "maximum": 1_000_000 }
+        } },
+        "channels": { "out": { "transport": { "type": "stdout" } } }
+    });
+    spec.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    write_yaml(base.join(".rngo/spec.yml"), &spec);
+}
+
+/// Evals with `seed` and `scenarios`; returns the inputs' timestamps and data.
+fn seeded_inputs(base: &Path, seed: Option<Seed>, scenarios: &[&str]) -> Vec<(i64, String)> {
+    eval(
+        Some(base),
+        EvalOptions {
+            seed,
+            scenarios: scenarios.iter().map(ToString::to_string).collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT timestamp, data FROM inputs ORDER BY id")
+        .unwrap();
+    let inputs: Vec<_> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(!inputs.is_empty());
+    inputs
+}
+
+fn rewritten_spec(base: &Path) -> serde_json::Value {
+    let path = base.join(".rngo/evals/last/spec.rewritten.json");
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_given_seed_wins_over_the_spec_and_its_scenarios() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(
+        base,
+        json!({
+            "seed": 3,
+            "scenarios": { "other": { "type": "merge", "value": { "seed": 4 } } }
+        }),
+    );
+
+    let spec_seed = seeded_inputs(base, None, &[]);
+    assert_eq!(logged_runs(base)[0]["seed"], 3);
+    assert!(!base.join(".rngo/evals/last/spec.rewritten.json").exists());
+
+    let given = seeded_inputs(base, Some(Seed::Fixed(5)), &[]);
+    assert_eq!(logged_runs(base)[0]["seed"], 5);
+    assert_eq!(rewritten_spec(base)["seed"], 5);
+    assert!(rewritten_spec(base).get("scenarios").is_none());
+    assert_ne!(given, spec_seed);
+
+    assert_ne!(seeded_inputs(base, None, &["other"]), given);
+    assert_eq!(logged_runs(base)[0]["seed"], 4);
+    assert_eq!(seeded_inputs(base, Some(Seed::Fixed(5)), &["other"]), given);
+    assert_eq!(rewritten_spec(base)["seed"], 5);
+    assert_eq!(
+        seeded_inputs(base, Some(Seed::Fixed(3)), &["other"]),
+        spec_seed
+    );
+}
+
+#[test]
+fn a_random_seed_is_logged_and_repeats_the_inputs_when_given_back() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(base, json!({}));
+
+    let random = seeded_inputs(base, Some(Seed::Random), &[]);
+    let seed = logged_runs(base)[0]["seed"].as_u64().unwrap();
+    assert!((1..=u64::from(u32::MAX)).contains(&seed));
+
+    assert_eq!(seeded_inputs(base, Some(Seed::Fixed(seed)), &[]), random);
+    seeded_inputs(base, Some(Seed::Random), &[]);
+    assert_ne!(logged_runs(base)[0]["seed"], seed);
+}
+
+#[test]
+fn an_eval_with_no_seed_logs_the_default() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(base, json!({}));
+
+    let default = seeded_inputs(base, None, &[]);
+    assert_eq!(logged_runs(base), [json!({ "seed": 1, "scenarios": [] })]);
+    assert_eq!(seeded_inputs(base, Some(Seed::Fixed(1)), &[]), default);
+}
+
+#[test]
+fn the_seed_flag_is_printed_to_stderr_and_checked() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(base, json!({}));
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rngo"))
+            .arg("eval")
+            .args(args)
+            .arg(base)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (code, stdout, stderr) = run(&["--seed", "42", "--stdout"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("seed: 42"), "{stderr}");
+    assert!(!stdout.is_empty() && !stdout.contains("seed"), "{stdout}");
+
+    let (code, _, stderr) = run(&["--seed", "random", "--dry-run"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains("seed: "), "{stderr}");
+
+    let (_, _, stderr) = run(&["--dry-run"]);
+    assert!(!stderr.contains("seed"), "{stderr}");
+
+    let (code, _, stderr) = run(&["--seed", "42", "--scenario", "nope"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("seed: 42"), "{stderr}");
+
+    fs::remove_dir_all(base.join(".rngo/evals")).unwrap();
+    for bad in ["1.5", "Random", "", "-1", "18446744073709551616"] {
+        let (code, _, stderr) = run(&[&format!("--seed={bad}")]);
+        assert_eq!(code, 2, "{bad}: {stderr}");
+        assert!(stderr.contains("--seed"), "{stderr}");
+    }
+    assert!(!base.join(".rngo/evals").exists());
 }
 
 #[test]
@@ -1821,6 +2099,10 @@ fn trigger_failing_mid_run_stops_with_an_error_and_keeps_the_log() {
     assert_eq!(
         inputs, 1,
         "the input logged before the failure should be kept"
+    );
+    assert_eq!(
+        logged_outcome(base),
+        ("errored".into(), Some(error.to_string()))
     );
 }
 
@@ -2154,12 +2436,17 @@ fn command(command: impl Into<String>) -> serde_json::Value {
 }
 
 fn hook_rows(base: &Path) -> Vec<serde_json::Value> {
+    metadata_rows(base, "hook")
+}
+
+/// The data of the last eval's metadata rows of type `kind`.
+fn metadata_rows(base: &Path, kind: &str) -> Vec<serde_json::Value> {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT data FROM metadata WHERE type = 'hook' ORDER BY rowid")
+        .prepare("SELECT data FROM metadata WHERE type = ?1 ORDER BY rowid")
         .unwrap();
     statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([kind], |row| row.get::<_, String>(0))
         .unwrap()
         .map(|data| serde_json::from_str(&data.unwrap()).unwrap())
         .collect()
@@ -2228,6 +2515,7 @@ fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
     assert!(error.contains("setup of channel `db` failed"), "{error}");
     assert!(error.contains("no database"), "{error}");
     assert_eq!(hook_rows(base)[0]["exit_status"], 1);
+    assert_eq!(logged_outcome(base), ("errored".into(), Some(error)));
 }
 
 #[cfg(unix)]
@@ -2259,6 +2547,7 @@ fn a_service_that_exits_mid_eval_fails_the_eval_at_the_end() {
         .unwrap();
     assert_eq!(service["stopped"], false);
     assert_eq!(service["exit_status"], 3);
+    assert_eq!(logged_outcome(base), ("failed".into(), None));
 }
 
 #[cfg(unix)]
@@ -2272,6 +2561,7 @@ fn a_failed_teardown_hook_does_not_fail_the_eval() {
     );
 
     assert!(eval(Some(base), EvalOptions::default()).unwrap());
+    assert_eq!(logged_outcome(base), ("passed".into(), None));
 }
 
 #[test]
@@ -2344,7 +2634,7 @@ fn a_scenario_can_clear_a_channels_setup() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("ci".into()),
+            scenarios: vec!["ci".into()],
             ..Default::default()
         },
     )
@@ -2381,7 +2671,7 @@ fn a_scenario_changes_signals() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("ci".into()),
+            scenarios: vec!["ci".into()],
             ..Default::default()
         },
     )
@@ -2462,19 +2752,19 @@ fn a_parse_or_build_error_under_a_scenario_names_it() {
         let base = tmp.path();
         write_prototype_fixture(base);
         write_scenario(base, "ci", patch);
-        let run = |scenario: Option<String>| {
+        let run = |scenarios: Vec<String>| {
             eval(
                 Some(base),
                 EvalOptions {
-                    scenario,
+                    scenarios,
                     dry_run: true,
                     ..Default::default()
                 },
             )
         };
 
-        assert!(run(None).unwrap());
-        let error = run(Some("ci".into())).unwrap_err().to_string();
+        assert!(run(vec![]).unwrap());
+        let error = run(vec!["ci".into()]).unwrap_err().to_string();
         assert!(error.contains("scenario `ci`"), "{error}");
         assert!(error.contains(field), "{error}");
     }
@@ -2498,7 +2788,7 @@ fn stdout_keeps_the_format_a_scenario_sets_and_runs_no_setup() {
     eval(
         Some(base),
         EvalOptions {
-            scenario: Some("ci".into()),
+            scenarios: vec!["ci".into()],
             stdout: true,
             ..Default::default()
         },

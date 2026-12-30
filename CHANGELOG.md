@@ -4,6 +4,28 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Added
+
+- **Several scenarios in one eval.** `rngo eval` takes `--scenario` more than once, so the amount of data and the environment can be chosen separately, e.g. `rngo eval --scenario small --scenario ci`. They apply in the order given, and the last one to change a field wins. One given again only applies at its last position.
+- **A seed for one eval.** `rngo eval --seed <n>` uses `n` instead of the seed in the spec or a scenario, and `--seed random` picks a new one, so a repeat run is unlikely to collide with an earlier one's data. The seed is printed to stderr; pass it back to make the same random choices again.
+- **`rngo audit export`.** Prints the results of an eval as JSON, as Markdown with `--format markdown`, e.g. for a GitHub job summary, or as JUnit XML with `--format junit`, so a CI system can show each signal as a test: how it ended, each signal's result, what failed and why, and how many inputs and outputs there were. JUnit XML has only the eval's and signals' results. It exports the last eval, or the one given to `--eval` by ID or path. The JSON follows the versioned schema in `schema/audit-export/`. See the [`rngo audit export` reference](https://rngo.dev/docs/cli/audit/export).
+- **How an eval ended.** Every eval that finishes, breaks or is stopped logs one `outcome` row in the `metadata` table, `{ status, error, ended_at }`, where `status` is `passed`, `failed`, `stopped` or `errored`.
+- **What an eval ran with.** Every eval's log has one `run` row in its `metadata` table, `{ seed, scenarios, started_at }`: the seed it used, the names of the scenarios applied in order, or an empty list if there were none, and when it started. It's documented in the [log reference](https://rngo.dev/docs/reference/log).
+- `SpecBuilder::scenarios` lists the scenarios a builder will apply, in order and without repeats.
+
+### Changed
+
+- **Breaking (Rust API):** calling `SpecBuilder::scenario` again adds a scenario instead of replacing the one given before. To migrate, call it only for the scenarios to apply.
+- **Breaking (Rust API):** an error in a named prototype's `start`, `end` or `limit` is the new `BuildError::Prototype { prototype, key, message, .. }`, whose `key` is a `PrototypePart`, instead of `BuildError::Simulation`, and `SimulationKey::Limit` is gone. To migrate, match `BuildError::Prototype` for these, with `PrototypePart::Limit` in place of `SimulationKey::Limit`. `BuildError::Simulation` still covers the top-level `start` and `end`.
+- **Breaking (specs):** a `start` or `end` that comes out as a plain number is an error. It used to be read as seconds since 1970, so a mistyped date such as `2024-13-01` or `2024/01/01` was taken as a calculation and started the eval in January 1970. The error now says what's wrong with the date. To migrate, write epoch seconds as a date and time, e.g. `2024-01-01T00:00:00Z` for `1704067200`.
+- **Breaking (specs):** a `start` or `end` with a time but no `Z` or offset keeps its time, in UTC or in the time zone named after it, e.g. `2024-01-01 10:00` or `2024-01-01T10:00[America/New_York]`. The time used to be dropped, starting at midnight UTC. To migrate, remove the time to keep starting at midnight.
+- **Breaking (specs):** `month` and `months(n)` count a month as 30 days, as documented, instead of 28. `now - months(6)` goes back 180 days instead of 168, and `hz(10, month)` is slightly slower. To keep the old length, write `days(28)` for `month` and `weeks(4 * n)` for `months(n)`.
+
+### Fixed
+
+- **Prototype errors say where they are.** A bad `start` or `end` on a prototype is reported at its field, e.g. ``failed to build `prototypes.recent.end`: ...``, instead of only as "failed to build simulation", and so is a top-level `start` that isn't before `end`. In Rust, an error in an `end` is no longer labelled as one in `start`.
+- **`start` and `end` expressions give exactly the time they say.** The clock's fraction of a second used to be added to an expression such as `timestamp("2024-01-01T00:00:00Z")` or `prototype.start + days(5)`, so evals with the same seed had inputs up to a second apart. `now` is also the same instant in all of a spec's prototypes and effects. Inputs' times in evals that use such expressions may move by up to a second. In Rust, an expression without `now` is no longer shifted by the difference between `SimulationBuilder::now` and the clock.
+
 ## 0.44.0 - 2026-12-28
 
 ### Added

@@ -81,7 +81,7 @@
       ]
     },
     "end": {
-      "description": "When the effect ends, overriding its prototype's.",
+      "description": "When the effect ends, overriding its prototype's; in the same forms as the spec's `start`.",
       "type": [
         "string",
         "null"
@@ -111,7 +111,7 @@
       ]
     },
     "start": {
-      "description": "When the effect starts, overriding its prototype's.",
+      "description": "When the effect starts, overriding its prototype's; in the same forms as the spec's `start`.",
       "type": [
         "string",
         "null"
