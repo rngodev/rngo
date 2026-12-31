@@ -1,7 +1,7 @@
-use crate::cel::CelContextExt;
+use crate::cel::{CelContextExt, FloatExpression};
 use crate::error::BuildErrors;
 use crate::{BuildError, EffectPart, SimulationError};
-use cel::{Context, Program, Value};
+use cel::{Context, Value};
 use rand::RngExt;
 use rand_pcg::Pcg32;
 use rand_seeder::Seeder;
@@ -41,11 +41,11 @@ impl Iterator for Clock {
                 )));
             }
         };
-        if rate.is_nan() || rate < 0.0 {
+        if let Err(message) = check_rate(rate) {
             return Some(Err(SimulationError::new(
                 &self.key,
                 EffectPart::Trigger,
-                format!("rate must be a non-negative number, got {rate}"),
+                message,
             )));
         }
         let interval = (-u.ln() / rate * 1000.0).round();
@@ -54,6 +54,16 @@ impl Iterator for Clock {
         }
         self.last = self.last.checked_add(interval as i64)?;
         Some(Ok(self.last))
+    }
+}
+
+fn check_rate(rate: f64) -> Result<(), String> {
+    if !rate.is_finite() {
+        Err(format!("rate must be a finite number, got {rate}"))
+    } else if rate < 0.0 {
+        Err(format!("rate must be a non-negative number, got {rate}"))
+    } else {
+        Ok(())
     }
 }
 
@@ -110,8 +120,8 @@ impl ClockBuilder {
 
         let rate_function = match self.rate {
             ClockRate::Hertz(hertz) => RateFunction::Fixed(hertz),
-            ClockRate::Expression(expression) => {
-                let program = Program::compile(&expression).map_err(|e| {
+            ClockRate::Expression(source) => {
+                let expression = FloatExpression::compile(&source).map_err(|e| {
                     vec![BuildError::effect(
                         self.key.clone(),
                         EffectPart::Trigger,
@@ -127,13 +137,12 @@ impl ClockBuilder {
                 })?;
 
                 let mut context = Context::default();
-                context.with_time().with_hertz();
-                let references = program.references();
+                context.with_time().with_hertz().with_float_arithmetic();
 
-                if references.variables().contains(&"offset") {
+                if expression.has_variable("offset") {
                     let _ = context.add_variable("offset", 0.0);
 
-                    program.execute(&context).map_err(|e| {
+                    expression.execute(&context).map_err(|e| {
                         vec![BuildError::effect(
                             self.key.clone(),
                             EffectPart::Trigger,
@@ -141,9 +150,12 @@ impl ClockBuilder {
                         )]
                     })?;
 
-                    RateFunction::Dynamic { program, context }
+                    RateFunction::Dynamic {
+                        expression,
+                        context,
+                    }
                 } else {
-                    let value = program.execute(&context).map_err(|e| {
+                    let value = expression.execute(&context).map_err(|e| {
                         vec![BuildError::effect(
                             self.key.clone(),
                             EffectPart::Trigger,
@@ -164,7 +176,7 @@ impl ClockBuilder {
                             return Err(BuildError::effect(
                                 self.key,
                                 EffectPart::Trigger,
-                                format!("rate expression non-numeric: {expression}"),
+                                format!("rate expression non-numeric: {source}"),
                             )
                             .into());
                         }
@@ -174,14 +186,9 @@ impl ClockBuilder {
         };
 
         if let RateFunction::Fixed(rate) = rate_function
-            && (rate.is_nan() || rate < 0.0)
+            && let Err(message) = check_rate(rate)
         {
-            return Err(BuildError::effect(
-                self.key,
-                EffectPart::Trigger,
-                format!("rate must be a non-negative number, got {rate}"),
-            )
-            .into());
+            return Err(BuildError::effect(self.key, EffectPart::Trigger, message).into());
         }
 
         Ok(Clock {
@@ -196,7 +203,7 @@ impl ClockBuilder {
 enum RateFunction {
     Fixed(f64),
     Dynamic {
-        program: Program,
+        expression: FloatExpression,
         context: Context<'static>,
     },
 }
@@ -215,9 +222,12 @@ impl RateFunction {
     fn offset_rate(&mut self, offset: f64) -> Result<f64, String> {
         match self {
             RateFunction::Fixed(rate) => Ok(*rate),
-            RateFunction::Dynamic { program, context } => {
+            RateFunction::Dynamic {
+                expression,
+                context,
+            } => {
                 context.with_offset(offset);
-                match program.execute(context) {
+                match expression.execute(context) {
                     Ok(Value::Float(num)) => Ok(num),
                     Ok(Value::Int(num)) => Ok(num as f64),
                     Ok(Value::UInt(num)) => Ok(num as f64),
@@ -301,6 +311,40 @@ mod tests {
         let mut clock = expression_clock("offset > 0.0 ? 0.0 : 1.0");
         assert!(clock.next().unwrap().is_ok());
         assert!(clock.next().is_none());
+    }
+
+    #[test]
+    fn whole_numbers_and_decimals_give_the_same_offsets() {
+        for (whole, decimal) in [
+            ("hz(3, hour) * 2", "hz(3, hour) * 2.0"),
+            (
+                "hz(3, hour) * (1 + offset / 86400)",
+                "hz(3, hour) * (1.0 + offset / 86400.0)",
+            ),
+        ] {
+            let offsets = |expression| {
+                expression_clock(expression)
+                    .take(100)
+                    .map(Result::unwrap)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(offsets(whole), offsets(decimal));
+        }
+    }
+
+    #[test]
+    fn a_rate_that_is_not_finite_is_an_error() {
+        let error = Clock::builder()
+            .key("c".into())
+            .expression("1 / 0".into())
+            .build()
+            .unwrap_err();
+        assert!(error.to_string().contains("finite number, got inf"));
+
+        let mut clock = expression_clock("offset > 0 ? 1 / 0 : 1");
+        assert!(clock.next().unwrap().is_ok());
+        let error = clock.next().unwrap().unwrap_err();
+        assert!(error.message().contains("finite number, got inf"));
     }
 
     #[test]
