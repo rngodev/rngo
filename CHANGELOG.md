@@ -4,6 +4,8 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+## 0.46.0 - 2026-12-30
+
 ### Changed
 
 - **Breaking (CLI output):** `rngo eval` prints a header with the seed, simulated start and end, and scenarios, then `Setup`, `Simulation`, `Teardown` and `Audit` sections, then a one-line summary that agrees with the exit code, e.g. `✓ Passed  2 signals passed in 48.2s`. In a terminal, each hook's line updates in place as it runs. Otherwise each hook prints a line when it starts and when it finishes, and the number of inputs and outputs is printed too. To migrate a script that reads the old text, such as `(passed)` or `seed: 42`, use the exit code or [`rngo audit export`](https://rngo.dev/docs/cli/audit/export).
