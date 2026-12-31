@@ -57,6 +57,8 @@ A `start` or `end` is a date, a date and time, or an expression that gives a tim
 
 A `month` in an expression is 30 days; it used to be 28. To keep the old length, write `days(28)` for `month` and `weeks(4 * n)` for `months(n)`, e.g. `weeks(24)` for `months(6)`.
 
+Dividing whole numbers in a trigger's rate keeps the fraction, so `3 / 2` is 1.5; it used to be 1. To round down, write `int(3 / 2)`.
+
 ## Log
 
 A log (`log.sqlite`) records the version of its table layout, which the [log reference](https://rngo.dev/docs/reference/log) documents. `rngo` opens only logs of the version it writes, and reports a log of another version, or one written before logs were versioned, without changing it. SQL signals written against one version may need updating for the next.

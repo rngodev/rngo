@@ -1,6 +1,7 @@
+use cel::common::ast::{EntryExpr, Expr, IdedExpr, operators};
 use cel::extractors::This;
 use cel::objects::Map;
-use cel::{Context, ExecutionError, Program, Value};
+use cel::{Context, ExecutionError, ParseErrors, Program, ResolveResult, Value};
 use jiff::Timestamp;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -77,8 +78,107 @@ fn duration_seconds(function: &str, value: &Value) -> Result<i64, ExecutionError
 fn to_seconds(This(d): This<Value>) -> Result<f64, ExecutionError> {
     Ok(duration_seconds("toSeconds", &d)? as f64)
 }
-fn hz(n: i64, d: Value) -> Result<f64, ExecutionError> {
-    Ok(n as f64 / duration_seconds("hz", &d)? as f64)
+fn hz(n: Value, d: Value) -> Result<f64, ExecutionError> {
+    let n = number(&n).ok_or_else(|| ExecutionError::function_error("hz", "expected a number"))?;
+    Ok(n / duration_seconds("hz", &d)? as f64)
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Int(n) => Some(*n as f64),
+        Value::UInt(n) => Some(*n as f64),
+        Value::Float(n) => Some(*n),
+        _ => None,
+    }
+}
+
+/// Converts both operands to floats if they're numbers, and otherwise leaves them as they are.
+fn as_floats(a: Value, b: Value) -> (Value, Value) {
+    match (number(&a), number(&b)) {
+        (Some(a), Some(b)) => (Value::Float(a), Value::Float(b)),
+        _ => (a, b),
+    }
+}
+
+/// An expression whose arithmetic (`+`, `-`, `*`, `/`, `%`) converts numbers to floats, so whole
+/// numbers and decimals can be mixed. Its context needs [`CelContextExt::with_float_arithmetic`].
+pub(crate) struct FloatExpression(IdedExpr);
+
+impl FloatExpression {
+    pub(crate) fn compile(source: &str) -> Result<Self, ParseErrors> {
+        let mut expression = Program::compile(source)?.expression().clone();
+        use_float_arithmetic(&mut expression, true);
+        Ok(FloatExpression(expression))
+    }
+
+    pub(crate) fn has_variable(&self, name: &str) -> bool {
+        self.0.references().variables().contains(&name)
+    }
+
+    pub(crate) fn execute(&self, context: &Context) -> ResolveResult {
+        Value::resolve(&self.0, context)
+    }
+}
+
+/// The function that replaces an arithmetic operator. The names can't be written in an expression.
+fn float_function(operator: &str) -> Option<&'static str> {
+    match operator {
+        operators::ADD => Some("@float_add"),
+        operators::SUBSTRACT => Some("@float_subtract"),
+        operators::MULTIPLY => Some("@float_multiply"),
+        operators::DIVIDE => Some("@float_divide"),
+        operators::MODULO => Some("@float_modulo"),
+        _ => None,
+    }
+}
+
+/// Replaces the arithmetic operators in `expr`. With `floats` false, `expr` has to give a whole
+/// number, so only what's inside an `int(..)` is replaced.
+fn use_float_arithmetic(expr: &mut IdedExpr, floats: bool) {
+    match &mut expr.expr {
+        Expr::Call(call) => {
+            if floats && let Some(function) = float_function(&call.func_name) {
+                call.func_name = function.to_string();
+            }
+            let floats_in_args = match call.func_name.as_str() {
+                "seconds" | "minutes" | "hours" | "days" | "weeks" | "months" | "years" => false,
+                "int" => true,
+                _ => floats,
+            };
+            let is_index = call.func_name == operators::INDEX;
+            if let Some(target) = &mut call.target {
+                use_float_arithmetic(target, floats_in_args);
+            }
+            for (i, arg) in call.args.iter_mut().enumerate() {
+                use_float_arithmetic(arg, floats_in_args && !(is_index && i == 1));
+            }
+        }
+        Expr::Comprehension(comprehension) => {
+            for part in [
+                &mut comprehension.iter_range,
+                &mut comprehension.accu_init,
+                &mut comprehension.loop_cond,
+                &mut comprehension.loop_step,
+                &mut comprehension.result,
+            ] {
+                use_float_arithmetic(part, floats);
+            }
+        }
+        Expr::List(list) => {
+            for element in &mut list.elements {
+                use_float_arithmetic(element, floats);
+            }
+        }
+        Expr::Map(map) => {
+            for entry in &mut map.entries {
+                if let EntryExpr::MapEntry(entry) = &mut entry.expr {
+                    use_float_arithmetic(&mut entry.value, floats);
+                }
+            }
+        }
+        Expr::Select(select) => use_float_arithmetic(&mut select.operand, floats),
+        _ => {}
+    }
 }
 
 fn join(This(list): This<Arc<Vec<Value>>>, separator: Arc<String>) -> String {
@@ -94,6 +194,7 @@ fn join(This(list): This<Arc<Vec<Value>>>, separator: Arc<String>) -> String {
 pub(crate) trait CelContextExt {
     fn with_time(&mut self) -> &mut Self;
     fn with_hertz(&mut self) -> &mut Self;
+    fn with_float_arithmetic(&mut self) -> &mut Self;
     fn with_strings(&mut self) -> &mut Self;
     fn with_now(&mut self, now: Timestamp) -> &mut Self;
     fn with_prototype(&mut self, start: Option<Timestamp>, end: Option<Timestamp>) -> &mut Self;
@@ -130,6 +231,32 @@ impl CelContextExt for Context<'static> {
 
     fn with_hertz(&mut self) -> &mut Self {
         self.add_function("hz", hz);
+        self
+    }
+
+    fn with_float_arithmetic(&mut self) -> &mut Self {
+        self.add_function("@float_add", |a: Value, b: Value| {
+            let (a, b) = as_floats(a, b);
+            a + b
+        });
+        self.add_function("@float_subtract", |a: Value, b: Value| {
+            let (a, b) = as_floats(a, b);
+            a - b
+        });
+        self.add_function("@float_multiply", |a: Value, b: Value| {
+            let (a, b) = as_floats(a, b);
+            a * b
+        });
+        self.add_function("@float_divide", |a: Value, b: Value| {
+            let (a, b) = as_floats(a, b);
+            a / b
+        });
+        self.add_function("@float_modulo", |a: Value, b: Value| {
+            match (number(&a), number(&b)) {
+                (Some(a), Some(b)) => Ok(Value::Float(a % b)),
+                _ => a % b,
+            }
+        });
         self
     }
 
@@ -241,6 +368,84 @@ mod tests {
         assert_eq!(float(&ctx, "hz(1, day)"), 1.0 / 86_400.0);
         assert_eq!(float(&ctx, "hz(3, hour)"), 3.0 / 3_600.0);
         assert_eq!(float(&ctx, "hz(2, week)"), 2.0 / 604_800.0);
+    }
+
+    #[test]
+    fn hz_takes_a_decimal() {
+        let mut ctx = Context::default();
+        ctx.with_time().with_hertz();
+
+        assert_eq!(float(&ctx, "hz(3.5, hour)"), 3.5 / 3_600.0);
+        assert!(
+            Program::compile("hz('3', hour)")
+                .unwrap()
+                .execute(&ctx)
+                .is_err()
+        );
+    }
+
+    fn float_eval(expression: &str) -> ResolveResult {
+        let mut ctx = Context::default();
+        ctx.with_time()
+            .with_hertz()
+            .with_float_arithmetic()
+            .with_offset(9_000.0);
+        FloatExpression::compile(expression).unwrap().execute(&ctx)
+    }
+
+    #[test]
+    fn float_expressions_mix_whole_numbers_and_decimals() {
+        for (expression, expected) in [
+            ("offset * 2", 18_000.0),
+            ("2 * offset", 18_000.0),
+            ("offset + 1", 9_001.0),
+            ("1 - offset", -8_999.0),
+            ("offset / 100", 90.0),
+            ("offset % 3600", 1_800.0),
+            ("int(offset) % 3600", 1_800.0),
+            ("2u * 1.5", 3.0),
+            ("3 / 2", 1.5),
+            ("hz(3 / 2, second)", 1.5),
+            ("1.5 * int(offset / 3600)", 3.0),
+            ("offset > 3600 ? 2 * 1.5 : 1.0", 3.0),
+            ("{'a': 2 * 1.5}.a", 3.0),
+            ("[1, 2].map(n, n * 1.5)[1]", 3.0),
+        ] {
+            assert_eq!(
+                float_eval(expression).unwrap(),
+                Value::Float(expected),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn float_expressions_keep_whole_numbers_where_they_are_needed() {
+        for (expression, expected) in [
+            ("[10, 20, 30][int(offset) / 3600]", 30),
+            ("[10, 20, 30][int(offset / 3600) % 3]", 30),
+            ("[10, 20, 30][3 - 2]", 20),
+        ] {
+            assert_eq!(
+                float_eval(expression).unwrap(),
+                Value::Int(expected),
+                "{expression}"
+            );
+        }
+        assert_eq!(float_eval("days(3 - 1)").unwrap(), duration_value(172_800));
+        assert_eq!(
+            float_eval("hour + minutes(2 * 5)").unwrap(),
+            duration_value(4_200)
+        );
+        assert_eq!(
+            float_eval("[1, 2, 3].exists_one(n, n + 0.5 == 2.5)").unwrap(),
+            Value::Bool(true)
+        );
+    }
+
+    #[test]
+    fn float_expressions_reject_arithmetic_on_other_types() {
+        assert!(float_eval("offset * 'a'").is_err());
     }
 
     #[test]

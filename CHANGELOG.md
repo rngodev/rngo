@@ -9,7 +9,6 @@ Each release has a section named after its version. Changes that break existing 
 - **Breaking (CLI output):** `rngo eval` prints a header with the seed, simulated start and end, and scenarios, then `Setup`, `Simulation`, `Teardown` and `Audit` sections, then a one-line summary that agrees with the exit code, e.g. `✓ Passed  2 signals passed in 48.2s`. In a terminal, each hook's line updates in place as it runs. Otherwise each hook prints a line when it starts and when it finishes, and the number of inputs and outputs is printed too. To migrate a script that reads the old text, such as `(passed)` or `seed: 42`, use the exit code or [`rngo audit export`](https://rngo.dev/docs/cli/audit/export).
 - **Breaking (CLI output):** with `rngo eval --stdout`, the audit is printed to stderr, so stdout has only inputs. To migrate, read the audit from stderr or with `rngo audit export`.
 - **Breaking (Rust API):** `ProxyBuilder::on_hook` calls its closure with a `hooks::HookEvent` instead of a `&str`, each time a hook's status changes instead of only when it starts. To migrate, read the event's `channel`, `hook`, `phase`, `kind` and `status`; `HookStatus::Started` is when it used to be called.
-
 - **Breaking (log):** the log is version 2, with its tables normalized, which makes a large eval's log about a third smaller. `inputs` and `outputs` have an `effect_id` and `channel_id` instead of repeating names, and an effect's `namespace`, `resource` and `action` are only in the new `effects` table. To migrate, use the new `view_inputs` and `view_outputs`, which have the `effect` and `channel` names, in signals that filter by them. `exec` rows in `metadata` are now rows of `execs`, `metadata.segment` is now `channel_id` and `effect_id`, and `input_references.reference` is now `reference_id`. See [MIGRATING.md](MIGRATING.md#version-2) for each query to update. `rngo` refuses version 1 logs, including `rngo audit export`, so run the eval again to export it.
 - **Breaking (Rust API):** `LogWriter` has three more required methods: `push_exec`, `describe_channel` and `describe_effect`. To migrate a custom log, record what they're given, or return `Ok(())` to ignore it; a log that wraps another should pass them on.
 - **Breaking (Rust API):** `ChannelBuilder` has a required `kind` method, the type of the channel's transport. To migrate a custom channel, return its parser's `key`.
@@ -17,8 +16,12 @@ Each release has a section named after its version. Changes that break existing 
 - **Breaking (Rust API):** the `exec` channel reports each command as an `ExecRun` through `LogWriter::push_exec`, instead of as `exec` metadata. To migrate a custom channel that wrote `exec` metadata, call `OutputSender::exec`.
 - **Breaking (Rust API):** `SqliteLog` enforces foreign keys, so an output, exec or metadata row about an input or output that isn't logged is an error. To migrate, log the input first.
 
+- **Breaking (specs):** dividing whole numbers in a trigger's rate keeps the fraction, so `3 / 2` is 1.5, not 1. To migrate a rate that relied on rounding down, use `int(3 / 2)`.
+- A trigger's rate that isn't finite, such as one divided by zero, is an error.
+
 ### Added
 
+- **Whole numbers and decimals in a trigger's rate.** They can be mixed, e.g. `hz(3, hour) * (1 + offset / 86400)`, which used to need `1.0` and `86400.0`. `hz` also takes a decimal, e.g. `hz(3.5, hour)`.
 - **Effects and channels in the log.** Its `effects` and `channels` tables list everything in the spec, even an effect that produced no input, so a signal can check that every effect ran: `SELECT count(*) FROM effects WHERE id NOT IN (SELECT effect_id FROM inputs)`.
 - `Simulation::describe_effects` records a simulation's effects in a log. Without it, a log has only the effects that produced or skipped an input.
 - `Simulation::start` and `Simulation::end` give the time range its effects cover.
