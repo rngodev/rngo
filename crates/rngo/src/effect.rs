@@ -59,6 +59,7 @@ impl Effect {
             &self.key,
             self.seed,
             self.start,
+            self.end,
             origin,
             &self.log_reader,
         )?;
@@ -440,6 +441,7 @@ impl EffectBuilder {
             &self.key,
             seed,
             start,
+            end,
             origin,
             &log_reader,
         );
@@ -485,6 +487,7 @@ fn build_trigger(
     key: &str,
     seed: u64,
     start: Timestamp,
+    end: Option<Timestamp>,
     origin: Timestamp,
     log_reader: &Arc<dyn LogReader>,
 ) -> Result<Trigger, BuildErrors> {
@@ -493,6 +496,7 @@ fn build_trigger(
             .key(key.to_string())
             .seed(seed)
             .start_offset(offset_from(start, origin))
+            .end_offset(end.map(|end| offset_from(end, origin)))
             .build()
             .map(|mut clock| {
                 let next = clock.next();
