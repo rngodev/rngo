@@ -5,7 +5,7 @@ use super::text::{Stream, count, elapsed, time, whole_seconds};
 use console::Term;
 use jiff::Timestamp;
 use rngo::hooks::{HookEvent, HookKind, HookStatus, Phase};
-use rngo::{Input, LogError, LogWriter, Metadata, Output};
+use rngo::{EffectKey, ExecRun, Input, LogError, LogWriter, Metadata, Output};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -566,7 +566,7 @@ fn service_exit(metadata: &Metadata) -> Option<String> {
         "{} service `{}` of channel `{}` exited with {status}",
         STREAM.style("warning:").yellow(),
         data["hook"].as_str().unwrap_or_default(),
-        data["channel"].as_str().unwrap_or_default(),
+        metadata.channel.as_deref().unwrap_or_default(),
     ))
 }
 
@@ -606,6 +606,23 @@ impl LogWriter for StatusWriter {
             self.progress.notice(&line);
         }
         self.child.push_metadata(metadata)
+    }
+
+    fn push_exec(&self, exec: ExecRun) -> Result<(), LogError> {
+        self.child.push_exec(exec)
+    }
+
+    fn describe_channel(&self, name: &str, kind: &str) -> Result<(), LogError> {
+        self.child.describe_channel(name, kind)
+    }
+
+    fn describe_effect(
+        &self,
+        name: &str,
+        key: &EffectKey,
+        channel: Option<&str>,
+    ) -> Result<(), LogError> {
+        self.child.describe_effect(name, key, channel)
     }
 
     fn flush(&self) -> Result<(), LogError> {

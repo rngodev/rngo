@@ -12,23 +12,20 @@ use serde_json::Value;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-/// Lists the inputs that failed. An `exec` row's exit status decides for its input, since a command
+/// Lists the inputs that failed. An `execs` row's exit status decides for its input, since a command
 /// that succeeds may still write to stderr, which is logged at `error` level.
 const FAILED_INPUTS: &str = "
     CREATE TEMP TABLE failed AS
-    WITH ran AS (
-        SELECT input_id, max((data ->> 'exit_status') IS NOT 0) AS failed
-        FROM metadata WHERE type = 'exec' AND input_id IS NOT NULL GROUP BY input_id
-    )
-    SELECT input_id AS id FROM ran WHERE failed
+    SELECT input_id AS id FROM execs WHERE exit_status IS NOT 0
     UNION
     SELECT input_id FROM outputs
-    WHERE level = 'error' AND input_id IS NOT NULL AND input_id NOT IN (SELECT input_id FROM ran);
+    WHERE level = 'error' AND input_id IS NOT NULL
+    AND input_id NOT IN (SELECT input_id FROM execs);
 ";
 
-/// SQL true for an output that a hook printed.
+/// SQL true for a row of `view_outputs` that a hook printed.
 const FROM_HOOK: &str = "EXISTS (
-    SELECT 1 FROM json_each(outputs.metadata) entry WHERE entry.value ->> 'type' = 'hook'
+    SELECT 1 FROM json_each(view_outputs.metadata) entry WHERE entry.value ->> 'type' = 'hook'
 )";
 
 pub(super) fn read(path: &Path) -> Result<Export, Box<dyn Error>> {
@@ -58,7 +55,7 @@ pub(super) fn read(path: &Path) -> Result<Export, Box<dyn Error>> {
         effects: rows(
             &log,
             "SELECT i.effect, count(*), count(f.id)
-             FROM inputs i LEFT JOIN failed f ON f.id = i.id
+             FROM view_inputs i LEFT JOIN failed f ON f.id = i.id
              GROUP BY i.effect ORDER BY i.effect",
             [],
             |row| {
@@ -71,7 +68,7 @@ pub(super) fn read(path: &Path) -> Result<Export, Box<dyn Error>> {
         )?,
         outputs: rows(
             &log,
-            "SELECT channel, level, count(*) FROM outputs
+            "SELECT channel, level, count(*) FROM view_outputs
              GROUP BY channel, level ORDER BY channel, level",
             [],
             |row| {
@@ -171,11 +168,8 @@ fn failed_inputs(log: &Connection) -> Result<Capped<FailedInput>, Box<dyn Error>
     let total = log.query_row("SELECT count(*) FROM failed", [], |row| count(row, 0))?;
     let inputs = rows(
         log,
-        "SELECT i.id, i.effect, i.data, coalesce(
-             (SELECT segment FROM metadata WHERE type = 'exec' AND input_id = i.id),
-             (SELECT channel FROM outputs WHERE input_id = i.id)
-         )
-         FROM failed f JOIN inputs i ON i.id = f.id ORDER BY i.id LIMIT ?1",
+        "SELECT i.id, i.effect, i.data, i.channel
+         FROM failed f JOIN view_inputs i ON i.id = f.id ORDER BY i.id LIMIT ?1",
         [FAILURE_LIMIT as i64],
         |row| {
             Ok(FailedInput {
@@ -197,7 +191,7 @@ fn failed_inputs(log: &Connection) -> Result<Capped<FailedInput>, Box<dyn Error>
                 errors: messages(
                     log,
                     "level = 'error' AND input_id = ?1",
-                    "ORDER BY rowid",
+                    "ORDER BY id",
                     [input.input_id as i64],
                 )?,
                 ..input
@@ -223,11 +217,11 @@ fn failed_hooks(log: &Connection) -> Result<Capped<FailedHook>, Box<dyn Error>> 
             let mut errors = messages(
                 log,
                 "level != 'info' AND channel = ?1 AND EXISTS (
-                     SELECT 1 FROM json_each(outputs.metadata) entry
+                     SELECT 1 FROM json_each(view_outputs.metadata) entry
                      WHERE entry.value ->> 'type' = 'hook'
                      AND entry.value ->> '$.data.phase' = ?2 AND entry.value ->> '$.data.hook' = ?3
                  )",
-                "ORDER BY rowid DESC",
+                "ORDER BY id DESC",
                 [&channel, &phase, &name],
             )?;
             errors.items.reverse();
@@ -268,13 +262,13 @@ fn hook_failure(hook: &Value) -> Option<(HookType, String)> {
 fn error_outputs(log: &Connection) -> Result<Capped<ErrorOutput>, Box<dyn Error>> {
     let filter = format!("level = 'error' AND input_id IS NULL AND NOT {FROM_HOOK}");
     let total = log.query_row(
-        &format!("SELECT count(*) FROM outputs WHERE {filter}"),
+        &format!("SELECT count(*) FROM view_outputs WHERE {filter}"),
         [],
         |row| count(row, 0),
     )?;
     let items = rows(
         log,
-        &format!("SELECT channel, data FROM outputs WHERE {filter} ORDER BY rowid LIMIT ?1"),
+        &format!("SELECT channel, data FROM view_outputs WHERE {filter} ORDER BY id LIMIT ?1"),
         [FAILURE_LIMIT as i64],
         |row| {
             Ok(ErrorOutput {
@@ -293,7 +287,7 @@ fn messages(
     order: &str,
     params: impl Params + Copy,
 ) -> Result<Capped<String>, Box<dyn Error>> {
-    let from = format!("FROM outputs WHERE {filter}");
+    let from = format!("FROM view_outputs WHERE {filter}");
     Ok(Capped {
         total: log.query_row(&format!("SELECT count(*) {from}"), params, |row| {
             count(row, 0)
@@ -307,16 +301,24 @@ fn messages(
     })
 }
 
-/// The data of every metadata row of type `kind`, in the order they were logged.
+/// The data of every metadata row of type `kind`, in the order they were logged, with the name of
+/// the row's channel, if it has one, as `channel`.
 fn metadata(log: &Connection, kind: &str) -> Result<Vec<Value>, Box<dyn Error>> {
     let data = rows(
         log,
-        "SELECT data FROM metadata WHERE type = ?1 ORDER BY rowid",
+        "SELECT m.data, c.name FROM metadata m LEFT JOIN channels c ON c.id = m.channel_id
+         WHERE m.type = ?1 ORDER BY m.rowid",
         [kind],
-        |row| row.get::<_, String>(0),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
     )?;
-    data.iter()
-        .map(|data| Ok(serde_json::from_str(data)?))
+    data.into_iter()
+        .map(|(data, channel)| {
+            let mut data: Value = serde_json::from_str(&data)?;
+            if let Some(channel) = channel {
+                data["channel"] = channel.into();
+            }
+            Ok(data)
+        })
         .collect()
 }
 

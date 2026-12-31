@@ -2,7 +2,7 @@ mod pool;
 mod simple;
 mod sqlite;
 
-use crate::effect::Input;
+use crate::effect::{EffectKey, Input};
 use crate::generator::OutputParse;
 use crate::{Level, LogError, Output, Rng};
 use jiff::Timestamp;
@@ -16,6 +16,20 @@ pub trait LogWriter: std::fmt::Debug + Send + Sync {
     fn push_input(&self, input: Input) -> Result<(), LogError>;
     fn push_output(&self, output: Output) -> Result<(), LogError>;
     fn push_metadata(&self, metadata: Metadata) -> Result<(), LogError>;
+    /// Records the run of an input's command, after the input itself.
+    fn push_exec(&self, exec: ExecRun) -> Result<(), LogError>;
+    /// Records that there's a channel `name` whose transport is of type `kind`, whether or not
+    /// anything is sent to it.
+    fn describe_channel(&self, name: &str, kind: &str) -> Result<(), LogError>;
+    /// Records that there's an effect `name`, whether or not it produces any input; `channel` is
+    /// the name of the channel its inputs go to. An effect never described is recorded from its
+    /// first input.
+    fn describe_effect(
+        &self,
+        name: &str,
+        key: &EffectKey,
+        channel: Option<&str>,
+    ) -> Result<(), LogError>;
     /// Persists any buffered writes; a no-op for writers that don't buffer.
     fn flush(&self) -> Result<(), LogError> {
         Ok(())
@@ -98,21 +112,6 @@ pub(crate) fn readable(output: &Output, parse: OutputParse) -> Result<bool, Stri
         .map_err(|e| e.to_string())
 }
 
-/// The input `metadata` says failed to run, whose outputs no output pool takes: an `exec` row
-/// whose `exit_status` isn't 0. [`FAILED_INPUT_SQL`] says the same in SQL.
-pub(crate) fn failed_input(metadata: &Metadata) -> Option<u64> {
-    let exit_status = metadata
-        .data
-        .as_ref()
-        .and_then(|data| data.get("exit_status"));
-    (metadata.kind == "exec" && exit_status.and_then(Value::as_i64) != Some(0))
-        .then_some(metadata.input_id)
-        .flatten()
-}
-
-/// SQL true for a `metadata` row aliased `m` that [`failed_input`] reads as a failed input.
-pub(crate) const FAILED_INPUT_SQL: &str = "m.type = 'exec' AND (m.data ->> 'exit_status') IS NOT 0";
-
 /// The `unparsed_output` row for an output `parse` couldn't read.
 pub(crate) fn unparsed_output(
     effect: &str,
@@ -124,7 +123,41 @@ pub(crate) fn unparsed_output(
     Metadata::new("unparsed_output")
         .input_id(input_id)
         .output_id(output_id)
-        .data(serde_json::json!({ "effect": effect, "parse": parse.as_str(), "error": error }))
+        .effect(effect)
+        .data(serde_json::json!({ "parse": parse.as_str(), "error": error }))
+}
+
+/// The run of the command an input was sent as, by an `exec` channel.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ExecRun {
+    pub input_id: u64,
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+    /// The command's exit code, or `None` if a signal killed it.
+    pub exit_status: Option<i32>,
+}
+
+impl ExecRun {
+    /// A run of input `input_id`'s command that exited with `exit_status`.
+    pub fn new(
+        input_id: u64,
+        started_at: Timestamp,
+        ended_at: Timestamp,
+        exit_status: Option<i32>,
+    ) -> Self {
+        ExecRun {
+            input_id,
+            started_at,
+            ended_at,
+            exit_status,
+        }
+    }
+
+    /// Whether the command failed, so no output pool takes its input's outputs.
+    pub(crate) fn failed(&self) -> bool {
+        self.exit_status != Some(0)
+    }
 }
 
 /// A log row about the run itself or one of its inputs or outputs, such as a skipped attempt
@@ -136,7 +169,10 @@ pub struct Metadata {
     pub input_id: Option<u64>,
     pub output_id: Option<u64>,
     pub data: Option<Value>,
-    pub segment: Option<String>,
+    /// The name of the channel it's about.
+    pub channel: Option<String>,
+    /// The name of the effect it's about.
+    pub effect: Option<String>,
     /// When the metadata's subject occurred in simulation time, e.g. a skipped attempt.
     pub timestamp: Option<Timestamp>,
 }
@@ -149,7 +185,8 @@ impl Metadata {
             input_id: None,
             output_id: None,
             data: None,
-            segment: None,
+            channel: None,
+            effect: None,
             timestamp: None,
         }
     }
@@ -171,8 +208,15 @@ impl Metadata {
         self
     }
 
-    pub fn segment(mut self, segment: impl Into<String>) -> Self {
-        self.segment = Some(segment.into());
+    /// Ties it to the channel named `channel`.
+    pub fn channel(mut self, channel: impl Into<String>) -> Self {
+        self.channel = Some(channel.into());
+        self
+    }
+
+    /// Ties it to the effect named `effect`.
+    pub fn effect(mut self, effect: impl Into<String>) -> Self {
+        self.effect = Some(effect.into());
         self
     }
 

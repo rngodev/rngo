@@ -748,8 +748,7 @@ impl HookRunner {
     fn skip(&mut self, channel: &str, phase: Phase, hook: &str, run: &RunKind) {
         let now = Timestamp::now().as_millisecond();
         let _ = self.context.tx.send(LogRow::Metadata(
-            Metadata::new("hook").segment(channel).data(json!({
-                "channel": channel,
+            Metadata::new("hook").channel(channel).data(json!({
                 "phase": phase.name(),
                 "hook": hook,
                 "type": run.name(),
@@ -846,8 +845,7 @@ impl HookRunner {
                     );
                 }
                 let _ = tx.send(LogRow::Metadata(
-                    Metadata::new("hook").segment(&channel).data(json!({
-                        "channel": channel,
+                    Metadata::new("hook").channel(&channel).data(json!({
                         "phase": Phase::Setup.name(),
                         "hook": name,
                         "type": "service",
@@ -910,8 +908,7 @@ fn run_hook(
             let started_at = Timestamp::now();
             let result = wait(&context.stop, ready, cancel);
             let _ = context.tx.send(LogRow::Metadata(
-                Metadata::new("hook").segment(channel).data(json!({
-                    "channel": channel,
+                Metadata::new("hook").channel(channel).data(json!({
                     "phase": phase.name(),
                     "hook": name,
                     "type": "wait",
@@ -963,8 +960,7 @@ fn run_command(
     context.stop.untrack(pid);
     join_readers(&mut readers);
     let _ = context.tx.send(LogRow::Metadata(
-        Metadata::new("hook").segment(channel).data(json!({
-            "channel": channel,
+        Metadata::new("hook").channel(channel).data(json!({
             "phase": phase.name(),
             "hook": name,
             "type": "command",

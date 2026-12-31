@@ -5,9 +5,9 @@ use crate::proxy::channel::{
 };
 use crate::proxy::format::{Format, FormatBuilder};
 use crate::proxy::output::{ChannelOutput, OutputSender};
-use crate::{ChannelError, Level, Metadata, ParseError, spec};
+use crate::{ChannelError, ExecRun, Level, ParseError, spec};
 use jiff::Timestamp;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -54,17 +54,12 @@ impl Channel for Exec {
             .output()
             .map_err(|source| ChannelError::spawn(self.channel_key.clone(), source))?;
         let ended_at = Timestamp::now();
-        self.outputs.metadata(
-            Metadata::new("exec")
-                .segment(&self.channel_key)
-                .input_id(input.id)
-                .data(json!({
-                    "channel": self.channel_key,
-                    "started_at": started_at.as_millisecond(),
-                    "ended_at": ended_at.as_millisecond(),
-                    "exit_status": output.status.code(),
-                })),
-        );
+        self.outputs.exec(ExecRun::new(
+            input.id,
+            started_at,
+            ended_at,
+            output.status.code(),
+        ));
 
         let mut outputs = vec![];
 
@@ -117,6 +112,10 @@ impl ChannelBuilder for ExecBuilder {
             outputs: context.outputs(),
         }))
     }
+
+    fn kind(&self) -> &str {
+        "exec"
+    }
 }
 
 pub(crate) struct ExecParser {}
@@ -156,6 +155,7 @@ impl ChannelParser for ExecParser {
 mod tests {
     use super::*;
     use crate::proxy::output::{LogRow, OutputSender};
+    use serde_json::json;
     use std::sync::mpsc::{self, Receiver};
 
     fn input(data: Value) -> Input {
@@ -186,20 +186,16 @@ mod tests {
         (channel, rx)
     }
 
-    /// The metadata rows the channel wrote.
-    fn metadata(rx: &Receiver<LogRow>) -> Vec<Metadata> {
-        rx.try_iter()
-            .filter_map(|row| match row {
-                LogRow::Metadata(metadata) => Some(metadata),
-                LogRow::Output(_) => None,
-            })
-            .collect()
-    }
-
-    fn send(command: Value) -> Vec<Metadata> {
+    /// The runs the channel recorded when sent `command`.
+    fn send(command: Value) -> Vec<ExecRun> {
         let (mut channel, rx) = exec_with_rows();
         channel.send(&input(command), &SendContext::new()).unwrap();
-        metadata(&rx)
+        rx.try_iter()
+            .filter_map(|row| match row {
+                LogRow::Exec(run) => Some(run),
+                LogRow::Output(_) | LogRow::Metadata(_) => None,
+            })
+            .collect()
     }
 
     #[test]
@@ -224,24 +220,19 @@ mod tests {
     }
 
     #[test]
-    fn records_each_run_as_exec_metadata() {
-        let rows = send(json!("echo hi"));
-        assert_eq!(rows.len(), 1);
-        let row = &rows[0];
-        assert_eq!(row.kind, "exec");
-        assert_eq!(row.segment.as_deref(), Some("logger"));
-        assert_eq!(row.input_id, Some(1));
-        let data = row.data.as_ref().unwrap();
-        assert_eq!(data["channel"], "logger");
-        assert_eq!(data["exit_status"], 0);
-        assert!(data["ended_at"].as_i64().unwrap() >= data["started_at"].as_i64().unwrap());
+    fn records_each_run() {
+        let runs = send(json!("echo hi"));
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].input_id, 1);
+        assert_eq!(runs[0].exit_status, Some(0));
+        assert!(runs[0].ended_at >= runs[0].started_at);
     }
 
     #[test]
     fn records_a_failed_command_with_its_exit_status() {
-        let rows = send(json!("exit 3"));
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].data.as_ref().unwrap()["exit_status"], 3);
+        let runs = send(json!("exit 3"));
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].exit_status, Some(3));
     }
 
     #[test]
@@ -252,9 +243,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn records_how_long_the_command_ran() {
-        let rows = send(json!("sleep 0.2"));
-        let data = rows[0].data.as_ref().unwrap();
-        let ran = data["ended_at"].as_i64().unwrap() - data["started_at"].as_i64().unwrap();
+        let runs = send(json!("sleep 0.2"));
+        let ran = runs[0].ended_at.as_millisecond() - runs[0].started_at.as_millisecond();
         assert!(ran >= 200, "ran for {ran}ms");
     }
 }

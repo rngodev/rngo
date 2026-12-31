@@ -1,10 +1,10 @@
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
 use crate::log::{
-    InputFilter, LogReader, LogWriter, Metadata, failed_input, output_pool_key, readable,
+    ExecRun, InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable,
     unparsed_output,
 };
-use crate::{Input, LogError, Output, Rng};
+use crate::{EffectKey, Input, LogError, Output, Rng};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -213,11 +213,27 @@ impl LogWriter for SimpleLog {
     }
 
     fn push_metadata(&self, metadata: Metadata) -> Result<(), LogError> {
-        let mut state = self.state();
-        if let Some(input_id) = failed_input(&metadata) {
-            state.failed.insert(input_id);
+        self.state().metadata.push(metadata);
+        Ok(())
+    }
+
+    fn push_exec(&self, exec: ExecRun) -> Result<(), LogError> {
+        if exec.failed() {
+            self.state().failed.insert(exec.input_id);
         }
-        state.metadata.push(metadata);
+        Ok(())
+    }
+
+    fn describe_channel(&self, _name: &str, _kind: &str) -> Result<(), LogError> {
+        Ok(())
+    }
+
+    fn describe_effect(
+        &self,
+        _name: &str,
+        _key: &EffectKey,
+        _channel: Option<&str>,
+    ) -> Result<(), LogError> {
         Ok(())
     }
 }

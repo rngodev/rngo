@@ -270,6 +270,23 @@ mod tests {
             self.metadata.lock().unwrap().push(metadata);
             Ok(())
         }
+
+        fn push_exec(&self, _exec: crate::ExecRun) -> Result<(), LogError> {
+            Ok(())
+        }
+
+        fn describe_channel(&self, _name: &str, _kind: &str) -> Result<(), LogError> {
+            Ok(())
+        }
+
+        fn describe_effect(
+            &self,
+            _name: &str,
+            _key: &crate::EffectKey,
+            _channel: Option<&str>,
+        ) -> Result<(), LogError> {
+            Ok(())
+        }
     }
 
     fn success(passed: bool) -> SignalOutcome {
