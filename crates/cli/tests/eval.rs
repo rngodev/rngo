@@ -3001,7 +3001,8 @@ fn piped_output_has_a_plain_line_per_hook_change_and_results_on_stdout() {
         without_durations(&stderr),
         "rngo eval
   seed       1
-  time       2024-01-01 00:00:00 → 2024-01-02 00:00:00 UTC
+  start      2024-01-01 00:00:00 UTC
+  end        2024-01-02 00:00:00 UTC
 
 Setup
   db › server: started
@@ -3148,6 +3149,6 @@ fn a_dry_run_prints_only_the_header() {
     assert_eq!((code, stdout.as_str()), (0, ""));
     assert_eq!(
         stderr,
-        "rngo eval\n  seed       1\n  time       2024-01-01 00:00:00 → 2024-01-02 00:00:00 UTC\n"
+        "rngo eval\n  seed       1\n  start      2024-01-01 00:00:00 UTC\n  end        2024-01-02 00:00:00 UTC\n"
     );
 }

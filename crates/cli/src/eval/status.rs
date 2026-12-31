@@ -272,11 +272,11 @@ impl Header {
         let mut lines = vec![STREAM.style("rngo eval").bold().to_string()];
         lines.push(field("seed", width, &self.seed.to_string()));
         if let Some(start) = self.start {
-            let span = match self.end {
-                Some(end) => format!("{} → {} UTC", time(start), time(end)),
-                None => format!("{} UTC → no end", time(start)),
-            };
-            lines.push(field("time", width, &span));
+            let end = self
+                .end
+                .map_or("none".into(), |end| format!("{} UTC", time(end)));
+            lines.push(field("start", width, &format!("{} UTC", time(start))));
+            lines.push(field("end", width, &end));
         }
         if !self.scenarios.is_empty() {
             lines.push(field("scenarios", width, &self.scenarios.join(", ")));
@@ -651,7 +651,8 @@ mod tests {
             [
                 "rngo eval",
                 "  seed       7",
-                "  time       2024-01-01 00:00:00 → 2024-01-02 03:04:05 UTC",
+                "  start      2024-01-01 00:00:00 UTC",
+                "  end        2024-01-02 03:04:05 UTC",
                 "  scenarios  small, ci",
             ]
         );
@@ -659,7 +660,7 @@ mod tests {
         header.scenarios.clear();
         assert_eq!(
             plain(header.lines())[2..],
-            ["  time       2024-01-01 00:00:00 UTC → no end"]
+            ["  start      2024-01-01 00:00:00 UTC", "  end        none",]
         );
     }
 
