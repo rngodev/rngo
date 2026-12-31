@@ -1,8 +1,8 @@
 use jiff::Timestamp;
 use rngo::generator::OutputParse;
 use rngo::{
-    Dialect, Input, InputFilter, Level, LogReader, LogWriter, Metadata, Output, Rng, SimpleLog,
-    SqliteLog, Step,
+    Dialect, ExecRun, Input, InputFilter, Level, LogReader, LogWriter, Metadata, Output, Rng,
+    SimpleLog, SqliteLog, Step,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -121,10 +121,10 @@ fn returns_the_input_and_its_last_readable_output() {
     }
 
     let unparsed = log
-        .query("SELECT COUNT(*) FROM metadata WHERE type = 'unparsed_output' AND data ->> 'effect' = 'sign_in' AND output_id IS NOT NULL")
+        .query("SELECT COUNT(*) FROM metadata m JOIN effects e ON e.id = m.effect_id WHERE m.type = 'unparsed_output' AND e.name = 'sign_in' AND m.output_id IS NOT NULL")
         .unwrap();
     let sign_ins = log
-        .query("SELECT COUNT(*) FROM inputs WHERE effect = 'sign_in'")
+        .query("SELECT COUNT(*) FROM view_inputs WHERE effect = 'sign_in'")
         .unwrap();
     assert_eq!(unparsed, sign_ins, "one row per sign-in's non-JSON line");
 }
@@ -416,14 +416,9 @@ fn a_reopened_log_notes_each_unreadable_output_once() {
     assert_eq!(count(&log), json!(1));
 }
 
-/// The `exec` row the proxy logs for an input whose command exited with `exit_status`.
-fn exec_row(input_id: u64, exit_status: Option<i32>) -> Metadata {
-    Metadata::new("exec").input_id(input_id).data(json!({
-        "channel": "api",
-        "started_at": 0,
-        "ended_at": 0,
-        "exit_status": exit_status,
-    }))
+/// The run the proxy logs for an input whose command exited with `exit_status`.
+fn exec_run(input_id: u64, exit_status: Option<i32>) -> ExecRun {
+    ExecRun::new(input_id, Timestamp::now(), Timestamp::now(), exit_status)
 }
 
 /// Logs inputs 1 to 6 of effect `a`, each with a readable output, after an `exec` row that
@@ -437,7 +432,7 @@ fn log_half_failed(log: &(impl LogWriter + ?Sized)) {
             3 => None,
             _ => Some(0),
         };
-        log.push_metadata(exec_row(id, exit_status)).unwrap();
+        log.push_exec(exec_run(id, exit_status)).unwrap();
         log.push_output(Output::new("api", Level::Info, "{}").input_id(id))
             .unwrap();
     }
@@ -502,7 +497,7 @@ fn nothing_is_sampled_while_every_input_failed() {
     for id in 1..=3 {
         log.push_input(Input::new(id, "a", Timestamp::now(), json!(id)))
             .unwrap();
-        log.push_metadata(exec_row(id, Some(2))).unwrap();
+        log.push_exec(exec_run(id, Some(2))).unwrap();
         log.push_output(Output::new("api", Level::Info, "{}").input_id(id))
             .unwrap();
     }
@@ -575,9 +570,7 @@ fn an_eval_never_reuses_a_session_from_a_failed_sign_in() {
 
     assert_eq!(sessions, HashSet::from(["ok".to_string()]));
     let failed: i64 = log
-        .query(
-            "SELECT count(*) FROM metadata WHERE type = 'exec' AND (data ->> 'exit_status') IS NOT 0",
-        )
+        .query("SELECT count(*) FROM execs WHERE exit_status IS NOT 0")
         .unwrap()
         .as_i64()
         .unwrap();

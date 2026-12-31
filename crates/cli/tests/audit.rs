@@ -548,9 +548,7 @@ fn without_exec_rows_an_error_output_marks_its_input_failed() {
     failing_eval(tmp.path());
     let log = only_eval(tmp.path()).join("log.sqlite");
     let connection = rusqlite::Connection::open(log).unwrap();
-    connection
-        .execute("DELETE FROM metadata WHERE type = 'exec'", [])
-        .unwrap();
+    connection.execute("DELETE FROM execs", []).unwrap();
     drop(connection);
 
     let inputs = json_export(tmp.path(), "last")["failures"]["inputs"].clone();

@@ -7,7 +7,7 @@ mod stop;
 use crate::error::{BuildError, BuildErrors};
 use crate::{Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
 use channel::{Channel, ChannelBuildContext, ChannelBuilder, SendContext};
-use hooks::{HookReport, HookRunner, Hooks, OnHook};
+use hooks::{HookEvent, HookReport, HookRunner, Hooks, OnHook};
 use jiff::Timestamp;
 use output::{LogRow, OutputSender};
 use std::collections::HashMap;
@@ -184,6 +184,7 @@ impl Proxy {
             match row {
                 LogRow::Output(output) => self.log_writer.push_output(output)?,
                 LogRow::Metadata(metadata) => self.log_writer.push_metadata(metadata)?,
+                LogRow::Exec(run) => self.log_writer.push_exec(run)?,
             }
         }
         Ok(())
@@ -247,8 +248,9 @@ impl ProxyBuilder {
         self
     }
 
-    /// Called with a one-line description of each hook as it starts, e.g. to show progress.
-    pub fn on_hook(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
+    /// Called each time a hook's status changes, e.g. to show progress. It runs on the thread
+    /// that builds or finishes the proxy, which waits for it.
+    pub fn on_hook(mut self, f: impl FnMut(&HookEvent) + Send + 'static) -> Self {
         self.on_hook = Some(Box::new(f));
         self
     }
@@ -276,8 +278,8 @@ impl ProxyBuilder {
         self
     }
 
-    /// Runs the channels' setup hooks, then builds the channels. If either fails, tears down what
-    /// started (logging its outputs) before returning the errors.
+    /// Describes the channels to the log, runs their setup hooks, then builds them. If a hook or a
+    /// channel fails, tears down what started (logging its outputs) before returning the errors.
     pub fn build(mut self) -> Result<Proxy, BuildErrors> {
         let mut errors = vec![];
         let mut channels = HashMap::new();
@@ -299,6 +301,13 @@ impl ProxyBuilder {
                 )));
             }
         }
+        for (key, builder) in &self.channel_builders {
+            if let Err(error) = log_writer.describe_channel(key, builder.kind()) {
+                errors.push(BuildError::proxy(format!(
+                    "failed to log channel `{key}`: {error}"
+                )));
+            }
+        }
         if !errors.is_empty() {
             return Err(errors.into());
         }
@@ -306,6 +315,7 @@ impl ProxyBuilder {
         let mut runner = HookRunner::new(output_tx.clone(), self.stop.clone(), self.on_hook.take());
         let mut hooks = std::mem::take(&mut self.hooks);
         hooks.sort_by(|a, b| a.0.cmp(&b.0));
+        runner.announce_setup(&hooks);
         for (key, channel_hooks) in hooks {
             if let Err(error) = runner.run(&key, channel_hooks) {
                 errors.push(error);
@@ -359,6 +369,7 @@ fn drain(rx: &Receiver<LogRow>, log_writer: &dyn LogWriter) {
         let _ = match row {
             LogRow::Output(output) => log_writer.push_output(output),
             LogRow::Metadata(metadata) => log_writer.push_metadata(metadata),
+            LogRow::Exec(run) => log_writer.push_exec(run),
         };
     }
 }
@@ -400,6 +411,23 @@ mod tests {
         }
         fn push_metadata(&self, metadata: Metadata) -> Result<(), LogError> {
             self.metadata.lock().unwrap().push(metadata);
+            Ok(())
+        }
+
+        fn push_exec(&self, _exec: crate::ExecRun) -> Result<(), LogError> {
+            Ok(())
+        }
+
+        fn describe_channel(&self, _name: &str, _kind: &str) -> Result<(), LogError> {
+            Ok(())
+        }
+
+        fn describe_effect(
+            &self,
+            _name: &str,
+            _key: &crate::EffectKey,
+            _channel: Option<&str>,
+        ) -> Result<(), LogError> {
             Ok(())
         }
     }
@@ -466,6 +494,10 @@ mod tests {
                 sent: self.sent,
                 format: self.format,
             }))
+        }
+
+        fn kind(&self) -> &str {
+            "test"
         }
     }
 
@@ -570,6 +602,10 @@ mod tests {
                     sent: Arc::new(Mutex::new(vec![])),
                     format: None,
                 }))
+            }
+
+            fn kind(&self) -> &str {
+                "test"
             }
         }
 
@@ -713,6 +749,10 @@ mod tests {
                 outputs: context.outputs(),
             }))
         }
+
+        fn kind(&self) -> &str {
+            "test"
+        }
     }
 
     #[test]
@@ -819,6 +859,10 @@ mod tests {
                 events: self.events,
                 fail: self.fail,
             }))
+        }
+
+        fn kind(&self) -> &str {
+            "test"
         }
     }
 

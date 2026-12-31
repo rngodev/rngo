@@ -103,6 +103,14 @@ impl RunKind {
             RunKind::Wait(_) => "wait",
         }
     }
+
+    fn kind(&self) -> HookKind {
+        match self {
+            RunKind::Command(_) => HookKind::Command,
+            RunKind::Service(_) => HookKind::Service,
+            RunKind::Wait(_) => HookKind::Wait,
+        }
+    }
 }
 
 impl Run {
@@ -318,12 +326,57 @@ fn reaches(needs: &HashMap<&str, &[String]>, from: &str, target: &str) -> bool {
     false
 }
 
-pub(crate) type OnHook = Box<dyn FnMut(&str) + Send>;
+pub(crate) type OnHook = Box<dyn FnMut(&HookEvent) + Send>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase {
+/// When a hook runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Phase {
+    /// Before the proxy sends its first input.
     Setup,
+    /// When the proxy finishes.
     Teardown,
+}
+
+/// A change in a hook's status, passed to [`ProxyBuilder::on_hook`](crate::ProxyBuilder::on_hook).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HookEvent {
+    pub channel: String,
+    pub hook: String,
+    /// The phase under way. A service has events in both: it's started in setup and stopped in
+    /// teardown.
+    pub phase: Phase,
+    pub kind: HookKind,
+    pub status: HookStatus,
+}
+
+/// What kind of [`Run`] a hook has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HookKind {
+    Command,
+    Service,
+    Wait,
+}
+
+/// Where a hook is in its phase.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HookStatus {
+    /// It is part of the phase. Every hook of a phase, across channels, is `Pending` before any
+    /// of them starts; one with no later event never ran, because setup failed first.
+    Pending,
+    Started,
+    /// It finished. For a service, it was launched (in setup) or stopped (in teardown).
+    Succeeded,
+    /// It failed, or is a service that exited on its own. A service can fail after succeeding.
+    Failed {
+        message: String,
+    },
+    /// It was running when setup failed or the proxy was stopped, so it was stopped too.
+    Cancelled,
+    /// It won't run, because a hook it needs failed or didn't run.
+    Skipped,
 }
 
 impl Phase {
@@ -347,6 +400,20 @@ struct ChannelTeardown {
     channel: String,
     hooks: Vec<(String, Hook)>,
     setup_succeeded: HashSet<String>,
+}
+
+/// A `command` or `wait` hook running on its worker thread.
+struct RunningHook {
+    kind: HookKind,
+    cancel: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
+/// Why a hook didn't succeed.
+enum HookError {
+    /// It was stopped through its `cancel` flag.
+    Cancelled,
+    Failed(String),
 }
 
 /// What running one phase of a channel's hooks came to.
@@ -375,6 +442,22 @@ impl HookRunner {
             teardowns: vec![],
             report: HookReport::default(),
             torn_down: false,
+        }
+    }
+
+    /// Reports the setup hooks of every channel in `hooks` as pending.
+    pub(crate) fn announce_setup(&mut self, hooks: &[(String, Hooks)]) {
+        for (channel, hooks) in hooks {
+            self.announce(channel, Phase::Setup, &hooks.hooks);
+        }
+    }
+
+    /// Reports the hooks in `hooks` that belong to `phase` as pending, in name order.
+    fn announce(&mut self, channel: &str, phase: Phase, hooks: &[(String, Hook)]) {
+        let mut hooks: Vec<_> = hooks.iter().filter(|(_, h)| h.phase == phase).collect();
+        hooks.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, hook) in hooks {
+            self.notify(channel, phase, name, hook.run.0.kind(), HookStatus::Pending);
         }
     }
 
@@ -422,7 +505,19 @@ impl HookRunner {
         }
         self.torn_down = true;
 
-        for teardown in std::mem::take(&mut self.teardowns).into_iter().rev() {
+        let teardowns: Vec<_> = std::mem::take(&mut self.teardowns)
+            .into_iter()
+            .rev()
+            .collect();
+        let services: Vec<_> = self.services.drain(..).rev().collect();
+        for teardown in &teardowns {
+            self.announce(&teardown.channel, Phase::Teardown, &teardown.hooks);
+        }
+        for service in services.iter().filter(|service| !service.exit_reported) {
+            self.notify_service(service, Phase::Teardown, HookStatus::Pending);
+        }
+
+        for teardown in teardowns {
             self.run_phase(
                 &teardown.channel,
                 Phase::Teardown,
@@ -431,20 +526,30 @@ impl HookRunner {
             );
         }
 
-        for service in self.services.drain(..).rev().collect::<Vec<_>>() {
+        for service in services {
             if let Some(status) = service.state.exit() {
                 self.report.exited_services.push(ServiceExit {
                     channel: service.channel.clone(),
                     service: service.name.clone(),
                     exit_status: status.code(),
                 });
+                if !service.exit_reported {
+                    let message = with_tail(format!("exited with {status}"), &service.tail.text());
+                    self.notify_service(&service, Phase::Teardown, HookStatus::Failed { message });
+                }
+                service.stop(&self.context.stop);
             } else {
-                self.notify(&format!(
-                    "{}: stopping service `{}`",
-                    service.channel, service.name
-                ));
+                self.notify_service(&service, Phase::Teardown, HookStatus::Started);
+                let (channel, name) = (service.channel.clone(), service.name.clone());
+                service.stop(&self.context.stop);
+                self.notify(
+                    &channel,
+                    Phase::Teardown,
+                    &name,
+                    HookKind::Service,
+                    HookStatus::Succeeded,
+                );
             }
-            service.stop(&self.context.stop);
         }
     }
 
@@ -468,8 +573,8 @@ impl HookRunner {
         let mut pending: BTreeMap<String, Hook> = hooks.into_iter().collect();
         let mut succeeded: HashSet<String> = HashSet::new();
         let mut unsuccessful: HashSet<String> = HashSet::new();
-        let mut running: HashMap<String, (Arc<AtomicBool>, JoinHandle<()>)> = HashMap::new();
-        let (done_tx, done_rx) = mpsc::channel::<(String, Result<(), String>)>();
+        let mut running: HashMap<String, RunningHook> = HashMap::new();
+        let (done_tx, done_rx) = mpsc::channel::<(String, Result<(), HookError>)>();
         let watched = self.services.len();
         let mut failure: Option<String> = None;
 
@@ -501,22 +606,26 @@ impl HookRunner {
                     }
                     let hook = pending.remove(&name).expect("pending");
                     progressed = true;
+                    let hook_kind = hook.run.0.kind();
+                    self.notify(channel, phase, &name, hook_kind, HookStatus::Started);
                     match hook.run.0 {
                         RunKind::Service(command) => {
-                            self.notify(&format!("{channel}: starting service `{name}`"));
                             match self.start_service(channel, &name, &command) {
                                 Ok(service) => {
                                     self.services.push(service);
+                                    let status = HookStatus::Succeeded;
+                                    self.notify(channel, phase, &name, hook_kind, status);
                                     succeeded.insert(name);
                                 }
                                 Err(message) => {
                                     failure = Some(format!("hook `{name}` {message}"));
+                                    let status = HookStatus::Failed { message };
+                                    self.notify(channel, phase, &name, hook_kind, status);
                                     break;
                                 }
                             }
                         }
                         kind => {
-                            self.notify(&format!("{channel}: running `{name}`"));
                             let cancel = Arc::new(AtomicBool::new(false));
                             let worker = {
                                 let (context, cancel, tx) =
@@ -528,7 +637,14 @@ impl HookRunner {
                                     let _ = tx.send((name, result));
                                 })
                             };
-                            running.insert(name, (cancel, worker));
+                            running.insert(
+                                name,
+                                RunningHook {
+                                    kind: hook_kind,
+                                    cancel,
+                                    worker,
+                                },
+                            );
                         }
                     }
                 }
@@ -542,14 +658,24 @@ impl HookRunner {
             }
             match done_rx.recv_timeout(POLL_INTERVAL) {
                 Ok((name, result)) => {
-                    if let Some((_, worker)) = running.remove(&name) {
-                        let _ = worker.join();
-                    }
+                    let hook = running.remove(&name).expect("running");
+                    let _ = hook.worker.join();
+                    let status = match &result {
+                        Ok(()) => HookStatus::Succeeded,
+                        Err(HookError::Cancelled) => HookStatus::Cancelled,
+                        Err(HookError::Failed(message)) => HookStatus::Failed {
+                            message: message.clone(),
+                        },
+                    };
+                    self.notify(channel, phase, &name, hook.kind, status);
                     match result {
                         Ok(()) => {
                             succeeded.insert(name);
                         }
-                        Err(message) => {
+                        Err(HookError::Cancelled) => {
+                            unsuccessful.insert(name);
+                        }
+                        Err(HookError::Failed(message)) => {
                             unsuccessful.insert(name.clone());
                             match phase {
                                 Phase::Setup => {
@@ -567,8 +693,8 @@ impl HookRunner {
                 failure = self.setup_interrupted(watched, " during setup");
             }
             if failure.is_some() {
-                for (cancel, _) in running.values() {
-                    cancel.store(true, Ordering::Relaxed);
+                for hook in running.values() {
+                    hook.cancel.store(true, Ordering::Relaxed);
                 }
             }
         }
@@ -581,9 +707,21 @@ impl HookRunner {
 
     /// Why setup must stop now, if it must: a service from index `watched` on has exited, or the
     /// proxy was stopped.
-    fn setup_interrupted(&self, watched: usize, when: &str) -> Option<String> {
-        if let Some(exited) = self.exited_service(watched) {
-            Some(exited.describe(when))
+    fn setup_interrupted(&mut self, watched: usize, when: &str) -> Option<String> {
+        if let Some((index, status)) = self.exited_service(watched) {
+            self.services[index].exit_reported = true;
+            let service = &self.services[index];
+            let exit = with_tail(format!("exited with {status}{when}"), &service.tail.text());
+            let (channel, name) = (service.channel.clone(), service.name.clone());
+            let failure = format!("service `{name}` {exit}");
+            self.notify(
+                &channel,
+                Phase::Setup,
+                &name,
+                HookKind::Service,
+                HookStatus::Failed { message: exit },
+            );
+            Some(failure)
         } else if self.context.stop.is_stopped() {
             Some("stopped".into())
         } else {
@@ -610,8 +748,7 @@ impl HookRunner {
     fn skip(&mut self, channel: &str, phase: Phase, hook: &str, run: &RunKind) {
         let now = Timestamp::now().as_millisecond();
         let _ = self.context.tx.send(LogRow::Metadata(
-            Metadata::new("hook").segment(channel).data(json!({
-                "channel": channel,
+            Metadata::new("hook").channel(channel).data(json!({
                 "phase": phase.name(),
                 "hook": hook,
                 "type": run.name(),
@@ -624,23 +761,45 @@ impl HookRunner {
             channel: channel.to_string(),
             hook: hook.to_string(),
         });
+        self.notify(channel, phase, hook, run.kind(), HookStatus::Skipped);
     }
 
-    fn notify(&mut self, message: &str) {
+    fn notify(
+        &mut self,
+        channel: &str,
+        phase: Phase,
+        hook: &str,
+        kind: HookKind,
+        status: HookStatus,
+    ) {
         if let Some(on_hook) = self.on_hook.as_mut() {
-            on_hook(message);
+            on_hook(&HookEvent {
+                channel: channel.to_string(),
+                hook: hook.to_string(),
+                phase,
+                kind,
+                status,
+            });
         }
     }
 
-    /// The first service started at or after index `from` that has exited.
-    fn exited_service(&self, from: usize) -> Option<ExitedService> {
-        self.services.get(from..)?.iter().find_map(|service| {
-            service.state.exit().map(|status| ExitedService {
-                name: service.name.clone(),
-                status,
-                tail: service.tail.text(),
-            })
-        })
+    fn notify_service(&mut self, service: &RunningService, phase: Phase, status: HookStatus) {
+        self.notify(
+            &service.channel,
+            phase,
+            &service.name,
+            HookKind::Service,
+            status,
+        );
+    }
+
+    /// The index and exit status of the first service from index `from` on that has exited.
+    fn exited_service(&self, from: usize) -> Option<(usize, ExitStatus)> {
+        self.services
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find_map(|(index, service)| Some((index, service.state.exit()?)))
     }
 
     fn start_service(
@@ -686,8 +845,7 @@ impl HookRunner {
                     );
                 }
                 let _ = tx.send(LogRow::Metadata(
-                    Metadata::new("hook").segment(&channel).data(json!({
-                        "channel": channel,
+                    Metadata::new("hook").channel(&channel).data(json!({
                         "phase": Phase::Setup.name(),
                         "hook": name,
                         "type": "service",
@@ -709,6 +867,7 @@ impl HookRunner {
             tail,
             readers,
             watcher,
+            exit_reported: false,
         })
     }
 }
@@ -729,28 +888,27 @@ fn run_hook(
     name: &str,
     run: &RunKind,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<(), HookError> {
     match run {
         RunKind::Command(command) => {
             let (status, tail) = run_command(context, channel, phase, name, command, cancel)
-                .map_err(|e| format!("failed to start: {e}"))?;
+                .map_err(|e| HookError::Failed(format!("failed to start: {e}")))?;
             if cancel.load(Ordering::Relaxed) {
-                Err("was stopped".into())
+                Err(HookError::Cancelled)
             } else if status.success() {
                 Ok(())
             } else {
-                Err(with_tail(
+                Err(HookError::Failed(with_tail(
                     format!("(`{command}`) exited with {status}"),
                     &tail,
-                ))
+                )))
             }
         }
         RunKind::Wait(ready) => {
             let started_at = Timestamp::now();
             let result = wait(&context.stop, ready, cancel);
             let _ = context.tx.send(LogRow::Metadata(
-                Metadata::new("hook").segment(channel).data(json!({
-                    "channel": channel,
+                Metadata::new("hook").channel(channel).data(json!({
                     "phase": phase.name(),
                     "hook": name,
                     "type": "wait",
@@ -761,7 +919,9 @@ fn run_hook(
             ));
             result
         }
-        RunKind::Service(_) => Err("is a service, which only runs in setup".into()),
+        RunKind::Service(_) => Err(HookError::Failed(
+            "is a service, which only runs in setup".into(),
+        )),
     }
 }
 
@@ -800,8 +960,7 @@ fn run_command(
     context.stop.untrack(pid);
     join_readers(&mut readers);
     let _ = context.tx.send(LogRow::Metadata(
-        Metadata::new("hook").segment(channel).data(json!({
-            "channel": channel,
+        Metadata::new("hook").channel(channel).data(json!({
             "phase": phase.name(),
             "hook": name,
             "type": "command",
@@ -816,44 +975,27 @@ fn run_command(
 
 /// Retries `ready` until it passes, its timeout runs out, or `cancel` is set; the error says
 /// which, with the last failure. A check still running at that point is killed.
-fn wait(stop: &StopHandle, ready: &Ready, cancel: &AtomicBool) -> Result<(), String> {
+fn wait(stop: &StopHandle, ready: &Ready, cancel: &AtomicBool) -> Result<(), HookError> {
     let deadline = Instant::now() + ready.timeout;
     loop {
         let failure = match check(stop, &ready.command, deadline, cancel) {
             Ok(()) => return Ok(()),
-            Err(Failure::Fatal(message)) => return Err(message),
+            Err(Failure::Fatal(error)) => return Err(error),
             Err(Failure::NotYet(message)) => message,
         };
         if Instant::now() >= deadline {
-            return Err(format!(
+            return Err(HookError::Failed(format!(
                 "didn't pass within {}s: {failure}",
                 ready.timeout.as_secs_f64()
-            ));
+            )));
         }
         let next = Instant::now() + READY_POLL_INTERVAL;
         while Instant::now() < next {
             if cancel.load(Ordering::Relaxed) {
-                return Err("was stopped".into());
+                return Err(HookError::Cancelled);
             }
             thread::sleep(POLL_INTERVAL);
         }
-    }
-}
-
-/// A service that exited during setup.
-struct ExitedService {
-    name: String,
-    status: ExitStatus,
-    tail: String,
-}
-
-impl ExitedService {
-    /// Describes the exit, with `when` saying when it happened.
-    fn describe(&self, when: &str) -> String {
-        with_tail(
-            format!("service `{}` exited with {}{when}", self.name, self.status),
-            &self.tail,
-        )
     }
 }
 
@@ -877,6 +1019,8 @@ struct RunningService {
     tail: StderrTail,
     readers: Vec<JoinHandle<()>>,
     watcher: JoinHandle<()>,
+    /// Whether a setup event has already said that it exited.
+    exit_reported: bool,
 }
 
 impl RunningService {
@@ -946,7 +1090,7 @@ impl ServiceState {
 
 enum Failure {
     /// Retrying can't help: the command couldn't be started, or the wait was cancelled.
-    Fatal(String),
+    Fatal(HookError),
     NotYet(String),
 }
 
@@ -957,7 +1101,8 @@ fn check(
     deadline: Instant,
     cancel: &AtomicBool,
 ) -> Result<(), Failure> {
-    let failed_to_run = |e| Failure::Fatal(format!("`{command}` failed to run: {e}"));
+    let failed_to_run =
+        |e| Failure::Fatal(HookError::Failed(format!("`{command}` failed to run: {e}")));
     let mut child = shell(command)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1001,7 +1146,7 @@ fn check(
             format!("`{command}` exited with {status}"),
             &tail.text(),
         ))),
-        None if cancel.load(Ordering::Relaxed) => Err(Failure::Fatal("was stopped".into())),
+        None if cancel.load(Ordering::Relaxed) => Err(Failure::Fatal(HookError::Cancelled)),
         None => Err(Failure::NotYet(with_tail(
             format!("`{command}` was still running"),
             &tail.text(),

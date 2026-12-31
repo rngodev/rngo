@@ -67,6 +67,10 @@ impl ChannelBuilder for StdoutBuilder {
         }))
     }
 
+    fn kind(&self) -> &str {
+        "stdout"
+    }
+
     fn interactive(&self) -> bool {
         false
     }

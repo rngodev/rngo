@@ -103,12 +103,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .signal("no-psql-errors",
             sql_signal()
-                .query("SELECT count(*) FROM outputs WHERE channel = 'db'")
+                .query("SELECT count(*) FROM view_outputs WHERE channel = 'db'")
                 .expect("result == 0")
         )
         .signal("minimal-log-errors",
             sql_signal()
-                .query("SELECT count(*) FROM outputs WHERE channel = 'log' AND data LIKE 'ERROR%'")
+                .query("SELECT count(*) FROM view_outputs WHERE channel = 'log' AND data LIKE 'ERROR%'")
                 .expect("result < 20")
         )
         .log(log)
@@ -225,12 +225,12 @@ You can also define the above as a JSON (or YAML) spec:
         },
         "no-psql-errors": {
             "type": "sql",
-            "query": "SELECT count(*) FROM outputs WHERE channel = 'db'",
+            "query": "SELECT count(*) FROM view_outputs WHERE channel = 'db'",
             "expect": "result == 0"
         },
         "minimal-log-errors": {
             "type": "sql",
-            "query": "SELECT count(*) FROM outputs WHERE channel = 'log' AND data LIKE 'ERROR%'",
+            "query": "SELECT count(*) FROM view_outputs WHERE channel = 'log' AND data LIKE 'ERROR%'",
             "expect": "result < 20"
         }
     }

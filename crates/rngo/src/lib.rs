@@ -24,7 +24,7 @@ pub use error::{
     ParseError, ParseErrorKind, ParseErrors, PrototypePart, ProxyError, SignalError,
     SimulationError, SimulationKey,
 };
-pub use log::{InputFilter, LogReader, LogWriter, Metadata, SimpleLog, SqliteLog};
+pub use log::{ExecRun, InputFilter, LogReader, LogWriter, Metadata, SimpleLog, SqliteLog};
 pub use proxy::output::{Level, Output};
 pub use proxy::{Proxy, ProxyBuilder, StopHandle, channel, format, hooks};
 pub use rng::Rng;

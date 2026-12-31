@@ -89,14 +89,14 @@ fn each_reference_in_a_function_has_its_own_identity() {
     assert_eq!(
         strings(
             &connection,
-            "SELECT DISTINCT reference FROM input_references ORDER BY reference"
+            "SELECT name FROM reference_names ORDER BY name"
         ),
         vec!["variables.other", "variables.pundit", "variables.take"]
     );
 
     let visits = count(
         &connection,
-        "SELECT COUNT(*) FROM inputs WHERE effect = 'visit'",
+        "SELECT COUNT(*) FROM view_inputs WHERE effect = 'visit'",
     );
     assert!(visits > 0);
     assert_eq!(
@@ -109,9 +109,10 @@ fn each_reference_in_a_function_has_its_own_identity() {
         &connection,
         "SELECT COUNT(*) FROM inputs i
          JOIN input_references r ON r.input_id = i.id
-         JOIN inputs t ON t.id = r.referenced_input_id
-         WHERE i.data ->> ('$.' || substr(r.reference, 11)) != t.data ->> '$.name'
-            OR t.effect != CASE r.reference WHEN 'variables.pundit' THEN 'pundits' ELSE 'takes' END",
+         JOIN reference_names n ON n.id = r.reference_id
+         JOIN view_inputs t ON t.id = r.referenced_input_id
+         WHERE i.data ->> ('$.' || substr(n.name, 11)) != t.data ->> '$.name'
+            OR t.effect != CASE n.name WHEN 'variables.pundit' THEN 'pundits' ELSE 'takes' END",
     );
     assert_eq!(
         mismatches, 0,
@@ -148,7 +149,7 @@ fn each_use_of_a_custom_type_has_its_own_identity() {
     assert_eq!(
         strings(
             &connection,
-            "SELECT DISTINCT reference FROM input_references ORDER BY reference"
+            "SELECT name FROM reference_names ORDER BY name"
         ),
         vec![
             "properties.first.properties.take",
@@ -182,13 +183,13 @@ fn an_array_of_references_records_every_sample() {
 
     let lists = count(
         &connection,
-        "SELECT COUNT(*) FROM inputs WHERE effect = 'list'",
+        "SELECT COUNT(*) FROM view_inputs WHERE effect = 'list'",
     );
     assert!(lists > 0);
     assert_eq!(
         count(
             &connection,
-            "SELECT COUNT(*) FROM input_references WHERE reference = 'properties.takes.items'"
+            "SELECT COUNT(*) FROM input_references r JOIN reference_names n ON n.id = r.reference_id WHERE n.name = 'properties.takes.items'"
         ),
         lists * 3
     );
@@ -208,61 +209,7 @@ fn a_reference_at_the_root_has_an_empty_identity() {
     );
 
     assert_eq!(
-        strings(
-            &connection,
-            "SELECT DISTINCT reference FROM input_references"
-        ),
+        strings(&connection, "SELECT name FROM reference_names"),
         vec![""]
-    );
-}
-
-#[test]
-fn reopening_a_log_from_before_references_adds_the_table() {
-    let tmp = TempDir::new().unwrap();
-    let connection = Connection::open(tmp.path().join("log.sqlite")).unwrap();
-    connection
-        .execute_batch(
-            "
-            PRAGMA user_version = 1;
-            CREATE TABLE inputs (
-                id INTEGER NOT NULL, effect TEXT NOT NULL, timestamp INTEGER NOT NULL,
-                data TEXT NOT NULL, metadata TEXT NOT NULL
-            );
-            CREATE TABLE outputs (
-                channel TEXT NOT NULL, input_id INTEGER, timestamp INTEGER NOT NULL,
-                level TEXT NOT NULL, data TEXT NOT NULL, metadata TEXT NOT NULL
-            );
-            CREATE TABLE metadata (
-                type TEXT NOT NULL, segment TEXT, timestamp INTEGER,
-                input_id INTEGER, output_id INTEGER, data TEXT
-            );
-            INSERT INTO inputs VALUES (1, 'takes', 0, '{}', '[]');
-            ",
-        )
-        .unwrap();
-    drop(connection);
-
-    let log = SqliteLog::in_dir(tmp.path()).unwrap();
-    log.push_input(
-        rngo::Input::new(2, "copy", jiff::Timestamp::UNIX_EPOCH, json!({}))
-            .references(vec![rngo::generator::InputReference::new("", 1)]),
-    )
-    .unwrap();
-    drop(log);
-
-    let connection = Connection::open(tmp.path().join("log.sqlite")).unwrap();
-    assert_eq!(
-        connection
-            .query_row(
-                "SELECT input_id, reference, referenced_input_id FROM input_references",
-                [],
-                |row| Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?
-                )),
-            )
-            .unwrap(),
-        (2, String::new(), 1)
     );
 }

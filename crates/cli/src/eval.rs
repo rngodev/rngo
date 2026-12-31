@@ -1,19 +1,24 @@
+mod results;
 mod status;
+mod text;
 
-use console::style;
 use jiff::Timestamp;
-use rngo::signal::SignalOutcome;
+pub use results::{Outcome, Status};
+use results::{Report, Signals, audit_lines};
 use rngo::{
-    AuditBuilder, Dialect, LogWriter, Metadata, ProxyBuilder, SimulationBuilder, SqliteLog, Step,
+    AuditBuilder, Dialect, LogWriter, Metadata, ProxyBuilder, Simulation, SqliteLog, Step,
     StopHandle, spec,
 };
-use status::StatusWriter;
+use status::{Header, Progress, StatusWriter};
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
+use text::Stream;
 use uuid::Uuid;
 
 /// Options for a single `rngo eval`.
@@ -95,8 +100,22 @@ impl Error for InScenario {
     }
 }
 
-/// Runs a simulation from a spec file, a `.rngo` directory, or a directory containing one (default `./.rngo`); returns whether it completed with every signal passing.
+/// Like [`run`], but returns whether the eval passed, or the error that broke it.
 pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn Error>> {
+    match run(path, options)? {
+        None => Ok(true),
+        Some(Outcome {
+            error: Some(error), ..
+        }) => Err(error),
+        Some(outcome) => Ok(outcome.status == Status::Passed),
+    }
+}
+
+/// Runs a simulation from a spec file, a `.rngo` directory, or a directory containing one (default
+/// `./.rngo`), printing everything but the summary. Returns how it ended, `None` for a dry run, or
+/// an error if it couldn't start.
+pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>, Box<dyn Error>> {
+    let began = Instant::now();
     let EvalOptions {
         stdout,
         dry_run,
@@ -106,11 +125,7 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         realtime,
         stop,
     } = options;
-
     let seed = seed.map(Seed::resolve);
-    if let Some(seed) = seed {
-        eprintln!("{}", style(format!("seed: {seed}")).dim().for_stderr());
-    }
 
     let Source {
         value,
@@ -162,26 +177,58 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         .parse_audit(patched)
         .map_err(|e| in_scenario(e.into()))?;
 
+    let seed = patched.seed.unwrap_or(1);
+    let print_header = |simulation: &Simulation| {
+        Header {
+            seed,
+            start: simulation.start(),
+            end: simulation.end(),
+            scenarios: scenarios.clone(),
+        }
+        .print();
+    };
+
     if dry_run {
-        simulation_builder
+        let simulation = simulation_builder
             .log_reader(Arc::new(rngo::SimpleLog::new()))
             .build()
             .map_err(|e| in_scenario(e.into()))?;
-        return Ok(true);
+        print_header(&simulation);
+        return Ok(None);
     }
 
     let eval_dir = prepare_eval_dir(&rngo_dir, &spec, rewritten)?;
 
     let sqlite_log = Arc::new(SqliteLog::in_dir(&eval_dir)?);
     sqlite_log.push_metadata(Metadata::new("run").data(serde_json::json!({
-        "seed": patched.seed.unwrap_or(1),
+        "seed": seed,
         "scenarios": scenarios,
         "started_at": Timestamp::now().as_millisecond(),
     })))?;
     sqlite_log.commit()?;
 
+    let simulation = match simulation_builder
+        .log_reader(sqlite_log.clone())
+        .build()
+        .map_err(|e| in_scenario(e.into()))
+    {
+        Ok(simulation) => simulation,
+        Err(error) => {
+            log_outcome(&sqlite_log, Status::Errored, Some(error.as_ref()))?;
+            return Err(error);
+        }
+    };
+    simulation.describe_effects(sqlite_log.as_ref())?;
+    print_header(&simulation);
+
+    let stream = if stdout {
+        Stream::Stderr
+    } else {
+        Stream::Stdout
+    };
+    let progress = Progress::new(!(stdout && std::io::stdout().is_terminal()));
     let result = Run {
-        simulation_builder,
+        simulation,
         proxy_builder,
         audit_builder,
         eval_dir: &eval_dir,
@@ -189,31 +236,49 @@ pub fn eval(path: Option<&Path>, options: EvalOptions) -> Result<bool, Box<dyn E
         realtime,
         stop: &stop,
         in_scenario: &in_scenario,
+        progress: &progress,
+        stream,
     }
     .run(&sqlite_log);
+    progress.finish();
 
-    let logged = log_outcome(&sqlite_log, &result, &stop);
-    let passed = result?;
-    logged?;
-    Ok(passed)
+    let (passed, mut report, error) = match result {
+        Ok((passed, report)) => (passed, report, None),
+        Err(error) => (false, Report::default(), Some(error)),
+    };
+    report.failed_teardowns = progress.failed_teardowns();
+    let status = if stop.is_stopped() {
+        Status::Stopped
+    } else if error.is_some() {
+        Status::Errored
+    } else if passed {
+        Status::Passed
+    } else {
+        Status::Failed
+    };
+    let logged = log_outcome(&sqlite_log, status, error.as_deref());
+    if error.is_none() {
+        logged?;
+    }
+    Ok(Some(Outcome {
+        status,
+        error,
+        failed_setup: progress.failed_setup(),
+        report,
+        elapsed: began.elapsed(),
+        stream,
+    }))
 }
 
-/// Logs how the eval ended.
+/// Logs how the eval ended, and the error that broke it, if any.
 fn log_outcome(
     log: &SqliteLog,
-    result: &Result<bool, Box<dyn Error>>,
-    stop: &StopHandle,
+    status: Status,
+    error: Option<&dyn Error>,
 ) -> Result<(), rngo::LogError> {
-    let status = match result {
-        Ok(true) => "passed",
-        // Even with an error, since interrupting a channel's command can make it fail.
-        _ if stop.is_stopped() => "stopped",
-        Ok(false) => "failed",
-        Err(_) => "errored",
-    };
     log.push_metadata(Metadata::new("outcome").data(serde_json::json!({
-        "status": status,
-        "error": result.as_ref().err().map(ToString::to_string),
+        "status": status.name(),
+        "error": error.map(ToString::to_string),
         "ended_at": Timestamp::now().as_millisecond(),
     })))?;
     log.commit()
@@ -221,7 +286,7 @@ fn log_outcome(
 
 /// The part of an eval that runs once its log is open.
 struct Run<'a> {
-    simulation_builder: SimulationBuilder,
+    simulation: Simulation,
     proxy_builder: ProxyBuilder,
     audit_builder: AuditBuilder,
     eval_dir: &'a Path,
@@ -230,13 +295,16 @@ struct Run<'a> {
     stop: &'a StopHandle,
     /// Names the scenarios applied in an error that could come from them.
     in_scenario: &'a dyn Fn(Box<dyn Error>) -> Box<dyn Error>,
+    progress: &'a Arc<Progress>,
+    /// Where the audit is printed.
+    stream: Stream,
 }
 
 impl Run<'_> {
-    /// Simulates, then audits; returns whether everything passed.
-    fn run(self, sqlite_log: &Arc<SqliteLog>) -> Result<bool, Box<dyn Error>> {
+    /// Simulates, then audits; returns whether everything passed, and what was found.
+    fn run(self, sqlite_log: &Arc<SqliteLog>) -> Result<(bool, Report), Box<dyn Error>> {
         let Run {
-            simulation_builder,
+            simulation,
             mut proxy_builder,
             audit_builder,
             eval_dir,
@@ -244,43 +312,35 @@ impl Run<'_> {
             realtime,
             stop,
             in_scenario,
+            progress,
+            stream,
         } = self;
 
-        let simulation = simulation_builder
-            .log_reader(sqlite_log.clone())
-            .build()
-            .map_err(|e| in_scenario(e.into()))?;
-        let writer = Arc::new(StatusWriter::new(sqlite_log.clone()));
+        let writer = Arc::new(StatusWriter::new(sqlite_log.clone(), progress.clone()));
 
         let flush_failure = Arc::new(Mutex::new(None));
 
         if realtime {
-            let status = writer.clone();
+            let writer = writer.clone();
+            let waiting = progress.clone();
             let failure = flush_failure.clone();
             proxy_builder = proxy_builder.realtime(true).on_wait(move |until| {
-                if let Err(error) = status.flush() {
+                if let Err(error) = writer.flush() {
                     failure
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get_or_insert(error);
                 }
-                status.wait(until);
+                waiting.wait(until);
             });
         }
 
-        let progress = writer.clone();
+        let hook_progress = progress.clone();
         let built = proxy_builder
             .log_writer(writer.clone())
             .stop_handle(stop.clone())
             .dir(eval_dir)
-            .on_hook(move |message| {
-                progress.notice(
-                    &style(format!("hook: {message}"))
-                        .dim()
-                        .for_stderr()
-                        .to_string(),
-                );
-            })
+            .on_hook(move |event| hook_progress.hook(event))
             .build();
         let mut proxy = match built {
             Ok(proxy) => proxy,
@@ -290,6 +350,7 @@ impl Run<'_> {
             }
         };
 
+        progress.simulation();
         let mut failure: Option<Box<dyn Error>> = None;
         let mut sent: u64 = 0;
 
@@ -320,26 +381,7 @@ impl Run<'_> {
         if let Err(error) = proxy.finish() {
             failure.get_or_insert(error.into());
         }
-        writer.finish();
-
-        let hook_report = proxy.hook_report().clone();
-        for hook in &hook_report.failed_hooks {
-            eprintln!(
-                "{} teardown hook `{}` of channel `{}` {}",
-                style("warning:").yellow().for_stderr(),
-                hook.hook,
-                hook.channel,
-                hook.message,
-            );
-        }
-        for hook in &hook_report.skipped_hooks {
-            eprintln!(
-                "{} teardown hook `{}` of channel `{}` was skipped, since a hook it needs didn't succeed",
-                style("warning:").yellow().for_stderr(),
-                hook.hook,
-                hook.channel,
-            );
-        }
+        progress.finish();
 
         if let Some(error) = failure {
             sqlite_log.commit()?;
@@ -354,41 +396,16 @@ impl Run<'_> {
         let audit_report = audit.run()?;
         sqlite_log.commit()?;
 
-        if !audit_report.outcomes.is_empty() {
-            println!();
-            println!("{}", style("Audit").bold());
+        stream.print(&audit_lines(&audit_report, stream));
 
-            for (key, outcome) in &audit_report.outcomes {
-                match outcome {
-                    SignalOutcome::Error { error, .. } => {
-                        println!("{key}: error - {error}");
-                    }
-                    SignalOutcome::Success { value, eval, .. } => match eval {
-                        Some(eval) => {
-                            if eval.passed {
-                                println!("{key}: {value} (passed)");
-                            } else {
-                                let expectation = eval.expectation.clone();
-                                println!("{key}: {value} (failed - expected '{expectation}')");
-                            }
-                        }
-                        None => println!("{key}: {value}"),
-                    },
-                    _ => {}
-                }
-            }
-
-            if audit_report.eval_count() > 0 {
-                println!("{} passed", audit_report.pass_count());
-                println!("{} failed", audit_report.fail_count());
-            }
-
-            if audit_report.error_count() > 0 {
-                println!("{} errored", audit_report.error_count());
-            }
-        }
-
-        Ok(audit_report.passed() && !stop.is_stopped() && hook_report.exited_services.is_empty())
+        let exited_services = proxy.hook_report().exited_services.clone();
+        let passed = audit_report.passed() && exited_services.is_empty();
+        let report = Report {
+            signals: Signals::of(&audit_report),
+            exited_services,
+            ..Default::default()
+        };
+        Ok((passed, report))
     }
 }
 

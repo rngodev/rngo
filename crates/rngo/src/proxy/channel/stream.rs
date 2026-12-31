@@ -178,6 +178,10 @@ impl ChannelBuilder for StreamBuilder {
         }))
     }
 
+    fn kind(&self) -> &str {
+        "stream"
+    }
+
     fn interactive(&self) -> bool {
         false
     }
