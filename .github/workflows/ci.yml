@@ -130,7 +130,7 @@ jobs:
             table=${pair%%:*}
             effect=${pair#*:}
             loaded=$(psql -X -At "$DATABASE_URL" -c "select count(*) from $table")
-            sent=$(sqlite3 -batch -noheader -list "$log" "select count(*) from inputs where effect = '$effect'")
+            sent=$(sqlite3 -batch -noheader -list "$log" "select count(*) from view_inputs where effect = '$effect'")
             echo "$table: $loaded rows, $sent inputs"
             if [ "$loaded" -eq 0 ] || [ "$loaded" -ne "$sent" ]; then
               exit 1
