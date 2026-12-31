@@ -7,7 +7,7 @@ mod stop;
 use crate::error::{BuildError, BuildErrors};
 use crate::{Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
 use channel::{Channel, ChannelBuildContext, ChannelBuilder, SendContext};
-use hooks::{HookReport, HookRunner, Hooks, OnHook};
+use hooks::{HookEvent, HookReport, HookRunner, Hooks, OnHook};
 use jiff::Timestamp;
 use output::{LogRow, OutputSender};
 use std::collections::HashMap;
@@ -247,8 +247,9 @@ impl ProxyBuilder {
         self
     }
 
-    /// Called with a one-line description of each hook as it starts, e.g. to show progress.
-    pub fn on_hook(mut self, f: impl FnMut(&str) + Send + 'static) -> Self {
+    /// Called each time a hook's status changes, e.g. to show progress. It runs on the thread
+    /// that builds or finishes the proxy, which waits for it.
+    pub fn on_hook(mut self, f: impl FnMut(&HookEvent) + Send + 'static) -> Self {
         self.on_hook = Some(Box::new(f));
         self
     }
@@ -306,6 +307,7 @@ impl ProxyBuilder {
         let mut runner = HookRunner::new(output_tx.clone(), self.stop.clone(), self.on_hook.take());
         let mut hooks = std::mem::take(&mut self.hooks);
         hooks.sort_by(|a, b| a.0.cmp(&b.0));
+        runner.announce_setup(&hooks);
         for (key, channel_hooks) in hooks {
             if let Err(error) = runner.run(&key, channel_hooks) {
                 errors.push(error);

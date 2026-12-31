@@ -1955,39 +1955,27 @@ fn an_eval_with_no_seed_logs_the_default() {
 }
 
 #[test]
-fn the_seed_flag_is_printed_to_stderr_and_checked() {
+fn the_seed_is_printed_to_stderr_and_the_flag_is_checked() {
     let tmp = TempDir::new().unwrap();
     let base = tmp.path();
     write_random_fixture(base, json!({}));
-    let run = |args: &[&str]| {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rngo"))
-            .arg("eval")
-            .args(args)
-            .arg(base)
-            .output()
-            .unwrap();
-        (
-            output.status.code().unwrap(),
-            String::from_utf8(output.stdout).unwrap(),
-            String::from_utf8(output.stderr).unwrap(),
-        )
-    };
+    let run = |args: &[&str]| run_binary(base, args);
 
     let (code, stdout, stderr) = run(&["--seed", "42", "--stdout"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains("seed: 42"), "{stderr}");
+    assert!(stderr.contains("  seed       42\n"), "{stderr}");
     assert!(!stdout.is_empty() && !stdout.contains("seed"), "{stdout}");
 
     let (code, _, stderr) = run(&["--seed", "random", "--dry-run"]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stderr.contains("seed: "), "{stderr}");
+    assert!(stderr.contains("  seed       "), "{stderr}");
 
     let (_, _, stderr) = run(&["--dry-run"]);
-    assert!(!stderr.contains("seed"), "{stderr}");
+    assert!(stderr.contains("  seed       1\n"), "{stderr}");
 
     let (code, _, stderr) = run(&["--seed", "42", "--scenario", "nope"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("seed: 42"), "{stderr}");
+    assert!(stderr.starts_with("error: "), "{stderr}");
 
     fs::remove_dir_all(base.join(".rngo/evals")).unwrap();
     for bad in ["1.5", "Random", "", "-1", "18446744073709551616"] {
@@ -2935,4 +2923,232 @@ fn dry_run_rejects_a_reference_to_outputs_of_an_effect_with_no_channel() {
         "{message}"
     );
     assert!(message.contains("has no channel"), "{message}");
+}
+
+/// Runs `rngo eval` on `base` with `args`; returns its exit code, stdout and stderr.
+fn run_binary(base: &Path, args: &[&str]) -> (i32, String, String) {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rngo"))
+        .arg("eval")
+        .args(args)
+        .arg(base)
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    )
+}
+
+/// `text` with each duration, such as `0.3s`, replaced by `T`.
+fn without_durations(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (before, from) = rest.split_at(start);
+        out.push_str(before);
+        let end = from
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(from.len());
+        let (number, after) = from.split_at(end);
+        if number.contains('.') && after.starts_with('s') {
+            out.push('T');
+            rest = &after[1..];
+        } else {
+            out.push_str(number);
+            rest = after;
+        }
+    }
+    out + rest
+}
+
+fn write_signals(base: &Path, signals: serde_json::Value) {
+    fs::create_dir_all(base.join(".rngo/signals")).unwrap();
+    for (key, signal) in signals.as_object().unwrap() {
+        write_yaml(base.join(format!(".rngo/signals/{key}.yml")), signal);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn piped_output_has_a_plain_line_per_hook_change_and_results_on_stdout() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(
+        base,
+        json!({ "hooks": {
+            "server": hook("setup", json!({ "type": "service", "command": "sleep 30" })),
+            "truncate": {
+                "phase": "setup",
+                "needs": ["server"],
+                "run": command("true")
+            },
+            "cleanup": hook("teardown", command("echo oops >&2; exit 1"))
+        } }),
+    );
+    write_signals(
+        base,
+        json!({
+            "inputs": { "type": "sql", "query": "SELECT COUNT(*) FROM inputs", "expect": "result == 1" },
+            "plain": { "type": "sql", "query": "SELECT 5" }
+        }),
+    );
+
+    let (code, stdout, stderr) = run_binary(base, &[]);
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        without_durations(&stderr),
+        "rngo eval
+  seed       1
+  start      2024-01-01 00:00:00 UTC
+  end        2024-01-02 00:00:00 UTC
+
+Setup
+  db › server: started
+  db › truncate: running
+  db › truncate: done (T)
+
+Simulation
+  time  2024-01-01 05:36:03
+  db    1 input, 0 outputs
+
+Teardown
+  db › cleanup: running
+  db › cleanup: failed (T)
+    (`echo oops >&2; exit 1`) exited with exit status: 1:
+    oops
+  db › server: stopping
+  db › server: stopped
+"
+    );
+    assert_eq!(
+        without_durations(&stdout),
+        "
+Audit
+  ✓ inputs  1
+  · plain   5
+
+✓ Passed  1 signal passed in T (1 teardown hook failed)
+"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_setup_is_explained_once_and_summarized() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(
+        base,
+        json!({ "hooks": {
+            "migrate": hook("setup", command("echo 'no database' >&2; exit 1")),
+            "seed": { "phase": "setup", "needs": ["migrate"], "run": command("true") }
+        } }),
+    );
+
+    let (code, stdout, stderr) = run_binary(base, &[]);
+
+    assert_eq!(code, 1);
+    assert_eq!(stderr.matches("exit status: 1").count(), 1, "{stderr}");
+    assert!(stderr.contains("  db › seed: not run\n"), "{stderr}");
+    assert!(!stderr.contains("Simulation"), "{stderr}");
+    assert_eq!(stdout, "\n✗ Errored  setup failed: db › migrate\n");
+}
+
+#[test]
+fn failing_signals_are_explained_and_counted() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(base, json!({}));
+    write_signals(
+        base,
+        json!({
+            "broken": { "type": "sql", "query": "SELECT nope" },
+            "none": { "type": "sql", "query": "SELECT COUNT(*) FROM inputs", "expect": "result == 0" }
+        }),
+    );
+
+    let (code, stdout, stderr) = run_binary(base, &[]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.contains("  ! broken  "), "{stdout}");
+    assert!(
+        stdout.contains("  ✗ none    1  expected `result == 0`\n"),
+        "{stdout}"
+    );
+    assert!(
+        without_durations(&stdout).ends_with("\n✗ Failed  1 failed, 1 errored in T\n"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_service_that_exits_is_named_in_the_summary() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    let ready = base.join("ready");
+    write_setup_fixture(
+        base,
+        json!({ "hooks": {
+            "server": hook("setup", json!({
+                "type": "service",
+                "command": format!("touch {}; sleep 1; exit 3", ready.display())
+            })),
+            "up": {
+                "phase": "setup",
+                "needs": ["server"],
+                "run": { "type": "wait", "command": format!("test -f {}", ready.display()) }
+            },
+            "linger": hook("teardown", command("sleep 1.5"))
+        } }),
+    );
+
+    let (code, stdout, stderr) = run_binary(base, &[]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("  db › server: failed\n    exited with exit status: 3\n"),
+        "{stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "\n✗ Failed  service `server` exited with exit code 3\n"
+    );
+}
+
+#[test]
+fn stdout_holds_only_inputs_with_the_stdout_flag() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(base, json!({}));
+    write_signals(
+        base,
+        json!({ "inputs": { "type": "sql", "query": "SELECT COUNT(*) FROM inputs" } }),
+    );
+
+    let (code, stdout, stderr) = run_binary(base, &["--stdout"]);
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "true\n");
+    assert!(
+        stderr.contains("\nAudit\n  · inputs  1\n\n✓ Passed  "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_dry_run_prints_only_the_header() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_setup_fixture(base, json!({}));
+
+    let (code, stdout, stderr) = run_binary(base, &["--dry-run"]);
+
+    assert_eq!((code, stdout.as_str()), (0, ""));
+    assert_eq!(
+        stderr,
+        "rngo eval\n  seed       1\n  start      2024-01-01 00:00:00 UTC\n  end        2024-01-02 00:00:00 UTC\n"
+    );
 }

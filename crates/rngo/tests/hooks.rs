@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use rngo::hooks::{Hook, Hooks, Run};
+use rngo::hooks::{Hook, HookStatus, Hooks, Phase, Run};
 use rngo::{Dialect, LogError, LogWriter, Metadata, Output, ProxyBuilder, StopHandle, spec};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -729,4 +729,103 @@ fn the_old_setup_fields_are_rejected() {
         assert!(error.contains("unknown field"), "{error}");
         assert!(error.contains(field), "{error}");
     }
+}
+
+/// Builds and finishes a proxy for `used`; returns its hook events as `phase hook status` lines,
+/// with only the first line of a failure's message.
+fn events_of(used: Value) -> Vec<String> {
+    let events = Arc::new(Mutex::new(vec![]));
+    let recorded = events.clone();
+    let built = proxy_builder(&spec_with(used, json!({})), &Arc::default())
+        .on_hook(move |event| {
+            let phase = match event.phase {
+                Phase::Setup => "setup",
+                Phase::Teardown => "teardown",
+            };
+            let status = match &event.status {
+                HookStatus::Failed { message } => {
+                    format!("failed: {}", message.lines().next().unwrap_or_default())
+                }
+                status => format!("{status:?}").to_lowercase(),
+            };
+            assert_eq!(event.channel, "used");
+            recorded
+                .lock()
+                .unwrap()
+                .push(format!("{phase} {} {status}", event.hook));
+        })
+        .build();
+    if let Ok(mut proxy) = built {
+        proxy.finish().unwrap();
+    }
+    let events = events.lock().unwrap();
+    events.clone()
+}
+
+#[test]
+fn hook_events_list_a_phases_hooks_before_running_them() {
+    let events = events_of(json!({ "hooks": {
+        "server": setup(service("sleep 30")),
+        "after": needing(setup(command("true")), &["server"]),
+        "cleanup": teardown(command("exit 2")),
+        "report": needing(teardown(command("true")), &["cleanup"]),
+    } }));
+
+    assert_eq!(
+        events,
+        [
+            "setup after pending",
+            "setup server pending",
+            "setup server started",
+            "setup server succeeded",
+            "setup after started",
+            "setup after succeeded",
+            "teardown cleanup pending",
+            "teardown report pending",
+            "teardown server pending",
+            "teardown cleanup started",
+            "teardown cleanup failed: (`exit 2`) exited with exit status: 2",
+            "teardown report skipped",
+            "teardown server started",
+            "teardown server succeeded",
+        ]
+    );
+}
+
+#[test]
+fn hook_events_tell_a_failed_hook_from_those_it_cancelled() {
+    let events = events_of(json!({ "hooks": {
+        "bad": setup(command("sleep 0.3; exit 1")),
+        "later": needing(setup(command("true")), &["bad"]),
+        "slow": setup(command("sleep 30")),
+        "slow-wait": setup(wait_for("false")),
+    } }));
+
+    let has = |event: &str| events.iter().any(|e| e == event);
+    assert!(has(
+        "setup bad failed: (`sleep 0.3; exit 1`) exited with exit status: 1"
+    ));
+    assert!(has("setup slow cancelled"), "{events:?}");
+    assert!(has("setup slow-wait cancelled"), "{events:?}");
+    let later: Vec<_> = events.iter().filter(|e| e.contains(" later ")).collect();
+    assert_eq!(later, ["setup later pending"]);
+}
+
+#[test]
+fn a_service_that_exits_during_setup_fails_once() {
+    let events = events_of(json!({ "hooks": {
+        "server": setup(service("sleep 0.2; exit 3")),
+        "ready": setup(wait_for("false")),
+    } }));
+
+    let server: Vec<_> = events.iter().filter(|e| e.contains(" server ")).collect();
+    assert_eq!(
+        server,
+        [
+            "setup server pending",
+            "setup server started",
+            "setup server succeeded",
+            "setup server failed: exited with exit status: 3 during setup",
+        ]
+    );
 }

@@ -130,7 +130,7 @@ fn main() {
             seed,
             realtime,
             path,
-        } => match eval::eval(
+        } => match eval::run(
             path.as_deref(),
             eval::EvalOptions {
                 stdout,
@@ -142,10 +142,18 @@ fn main() {
                 stop: stop_on_interrupt(),
             },
         ) {
-            Ok(true) => {}
-            Ok(false) => std::process::exit(1),
+            Ok(None) => {}
+            Ok(Some(outcome)) => {
+                if let Some(error) = outcome.unreported_error() {
+                    eprintln!();
+                    print_error(error);
+                }
+                outcome.print_summary();
+                if outcome.status != eval::Status::Passed {
+                    std::process::exit(1);
+                }
+            }
             Err(e) => {
-                eprintln!();
                 print_error(e.as_ref());
                 std::process::exit(1);
             }
