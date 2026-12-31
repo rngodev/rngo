@@ -76,6 +76,10 @@ impl ChannelBuilder for MemoryBuilder {
                 .transpose()?,
         }))
     }
+
+    fn kind(&self) -> &str {
+        "memory"
+    }
 }
 
 struct MemoryParser {

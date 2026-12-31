@@ -4,7 +4,7 @@ use crate::effect::{Effect, EffectBuilder, EffectContext, Step};
 use crate::error::{BuildError, BuildErrors, SimulationKey};
 use crate::log::SimpleLog;
 use crate::moment::Moment;
-use crate::{LogReader, SimulationError};
+use crate::{LogError, LogReader, LogWriter, SimulationError};
 use indexmap::IndexMap;
 use jiff::{SignedDuration, Timestamp};
 use std::sync::Arc;
@@ -28,6 +28,19 @@ impl Simulation {
     pub fn end(&self) -> Option<Timestamp> {
         let ends: Option<Vec<_>> = self.effects.iter().map(|effect| effect.end).collect();
         ends?.into_iter().max()
+    }
+
+    /// Records every effect in `log`, including those that turn out to produce no input. Call it
+    /// before sending inputs, with the log they're written to.
+    pub fn describe_effects(&self, log: &dyn LogWriter) -> Result<(), LogError> {
+        for effect in &self.effects {
+            log.describe_effect(
+                &effect.key,
+                &effect.qualified_key,
+                effect.channel.as_deref(),
+            )?;
+        }
+        Ok(())
     }
 }
 

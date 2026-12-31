@@ -3,8 +3,8 @@ use crate::effect::{EffectKey, Input};
 use crate::generator::OutputParse;
 use crate::log::pool::InputPool;
 use crate::log::{
-    FAILED_INPUT_SQL, InputFilter, LogReader, LogWriter, Metadata, failed_input, output_pool_key,
-    readable, unparsed_output,
+    ExecRun, InputFilter, LogReader, LogWriter, Metadata, output_pool_key, readable,
+    unparsed_output,
 };
 use crate::{Level, LogError, Output, Rng};
 use jiff::Timestamp;
@@ -52,42 +52,113 @@ fn check_version(connection: &Connection) -> Result<(), LogError> {
     }
 }
 
-/// Adds the qualified key columns to an `inputs` table from a log written before they existed;
-/// its rows keep `NULL` there.
-fn add_key_columns(connection: &Connection) -> Result<(), LogError> {
-    let columns: Vec<String> = connection
-        .prepare("SELECT name FROM pragma_table_info('inputs')")
-        .sqlite()?
-        .query_map([], |row| row.get(0))
-        .sqlite()?
-        .collect::<Result<_, _>>()
-        .sqlite()?;
-    for column in ["namespace", "resource", "action"] {
-        if !columns.iter().any(|c| c == column) {
-            connection
-                .execute_batch(&format!("ALTER TABLE inputs ADD COLUMN {column} TEXT"))
-                .sqlite()?;
-        }
-    }
-    Ok(())
+/// Creates the tables and views the log reference documents, and `_unique_draws`, which records
+/// the inputs each unique cursor has drawn.
+const SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS channels (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        type TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS effects (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        namespace TEXT,
+        resource TEXT,
+        action TEXT NOT NULL,
+        channel_id INTEGER REFERENCES channels(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS inputs (
+        id INTEGER PRIMARY KEY,
+        effect_id INTEGER NOT NULL REFERENCES effects(id),
+        timestamp INTEGER NOT NULL,
+        data TEXT NOT NULL,
+        metadata TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS outputs (
+        id INTEGER PRIMARY KEY,
+        channel_id INTEGER NOT NULL REFERENCES channels(id),
+        input_id INTEGER REFERENCES inputs(id),
+        timestamp INTEGER NOT NULL,
+        level TEXT NOT NULL,
+        data TEXT NOT NULL,
+        metadata TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS execs (
+        input_id INTEGER PRIMARY KEY REFERENCES inputs(id),
+        started_at INTEGER NOT NULL,
+        ended_at INTEGER NOT NULL,
+        exit_status INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS reference_names (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE
+    );
+
+    CREATE TABLE IF NOT EXISTS input_references (
+        input_id INTEGER NOT NULL REFERENCES inputs(id),
+        reference_id INTEGER NOT NULL REFERENCES reference_names(id),
+        referenced_input_id INTEGER NOT NULL REFERENCES inputs(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS metadata (
+        type TEXT NOT NULL,
+        channel_id INTEGER REFERENCES channels(id),
+        effect_id INTEGER REFERENCES effects(id),
+        input_id INTEGER REFERENCES inputs(id),
+        output_id INTEGER REFERENCES outputs(id),
+        timestamp INTEGER,
+        data TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS _unique_draws (
+        cursor TEXT NOT NULL,
+        input_id INTEGER NOT NULL REFERENCES inputs(id),
+        PRIMARY KEY (cursor, input_id)
+    ) WITHOUT ROWID;
+
+    CREATE INDEX IF NOT EXISTS idx_inputs_effect_id ON inputs(effect_id);
+    CREATE INDEX IF NOT EXISTS idx_outputs_input_id ON outputs(input_id);
+    CREATE INDEX IF NOT EXISTS idx_input_references_input_id ON input_references(input_id);
+    CREATE INDEX IF NOT EXISTS idx_input_references_referenced_input_id
+        ON input_references(referenced_input_id);
+    CREATE INDEX IF NOT EXISTS idx_metadata_input_id ON metadata(input_id);
+    CREATE INDEX IF NOT EXISTS idx_metadata_output_id ON metadata(output_id);
+
+    CREATE VIEW IF NOT EXISTS view_inputs AS
+        SELECT i.id, i.effect_id, i.timestamp, i.data, i.metadata,
+            e.name AS effect, c.name AS channel
+        FROM inputs i
+        JOIN effects e ON e.id = i.effect_id
+        LEFT JOIN channels c ON c.id = e.channel_id;
+
+    CREATE VIEW IF NOT EXISTS view_outputs AS
+        SELECT o.id, o.channel_id, o.input_id, o.timestamp, o.level, o.data, o.metadata,
+            c.name AS channel
+        FROM outputs o
+        JOIN channels c ON c.id = o.channel_id;
+";
+
+/// A row of the `effects` table.
+#[derive(Clone, Debug)]
+struct EffectRow {
+    id: i64,
+    key: EffectKey,
 }
 
-/// The qualified key of a logged input; rows logged before the key columns existed have no
-/// `action`, so their key is parsed from the effect name.
-fn row_key(
-    effect: &str,
-    namespace: Option<String>,
-    resource: Option<String>,
-    action: Option<String>,
-) -> EffectKey {
-    let Some(action) = action else {
-        return EffectKey::parse(effect);
-    };
-    EffectKey {
-        namespace,
-        resource,
-        action,
-    }
+/// The ids of names already in the log, so a write doesn't look them up again.
+#[derive(Debug, Default)]
+struct Names {
+    channels: HashMap<String, i64>,
+    effects: HashMap<String, EffectRow>,
+    /// Effects described since the log was opened, by [`LogWriter::describe_effect`] or an input.
+    described: HashSet<String>,
+    references: HashMap<String, i64>,
 }
 
 /// A log persisted to `log.sqlite`, buffering writes in batched transactions. Its tables are a
@@ -101,12 +172,13 @@ pub struct SqliteLog {
 #[derive(Debug)]
 struct State {
     connection: Connection,
+    names: Names,
     pending: usize,
     pool: InputPool<u64>,
     /// For each effect, the parses its output pools are tracked for.
     output_parses: HashMap<String, Vec<OutputParse>>,
     /// Inputs logged as failed to run since this log was opened, whose outputs no output pool
-    /// takes; a pool loaded from the file leaves out earlier ones with `FAILED_INPUT_SQL`.
+    /// takes; a pool loaded from the file leaves out earlier ones itself.
     failed: HashSet<u64>,
     failure: Option<LogError>,
 }
@@ -114,7 +186,7 @@ struct State {
 impl SqliteLog {
     /// The version of the table layout this rngo writes and reads, stored in each log's
     /// `PRAGMA user_version`.
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
     /// Opens (creating if needed) `log.sqlite` in `directory`, which must already exist. An existing
     /// log with another layout version is left untouched and reported as
@@ -130,66 +202,18 @@ impl SqliteLog {
                 PRAGMA journal_mode = WAL;
                 PRAGMA synchronous = NORMAL;
 
-                CREATE TABLE IF NOT EXISTS inputs (
-                    id INTEGER NOT NULL,
-                    effect TEXT NOT NULL,
-                    timestamp INTEGER NOT NULL,
-                    data TEXT NOT NULL,
-                    metadata TEXT NOT NULL,
-                    namespace TEXT,
-                    resource TEXT,
-                    action TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS outputs (
-                    channel TEXT NOT NULL,
-                    input_id INTEGER,
-                    timestamp INTEGER NOT NULL,
-                    level TEXT NOT NULL,
-                    data TEXT NOT NULL,
-                    metadata TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS metadata (
-                    type TEXT NOT NULL,
-                    segment TEXT,
-                    timestamp INTEGER,
-                    input_id INTEGER,
-                    output_id INTEGER,
-                    data TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS input_references (
-                    input_id INTEGER NOT NULL,
-                    reference TEXT NOT NULL,
-                    referenced_input_id INTEGER NOT NULL
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_inputs_id ON inputs(id);
-                CREATE INDEX IF NOT EXISTS idx_inputs_effect_id ON inputs(effect, id);
-                CREATE INDEX IF NOT EXISTS idx_outputs_input_id ON outputs(input_id);
-
-                CREATE INDEX IF NOT EXISTS idx_input_references_input_id
-                    ON input_references(input_id);
-                CREATE INDEX IF NOT EXISTS idx_input_references_referenced_input_id
-                    ON input_references(referenced_input_id);
-
-                CREATE INDEX IF NOT EXISTS idx_metadata_input_id ON metadata(input_id);
-                CREATE INDEX IF NOT EXISTS idx_metadata_output_id ON metadata(output_id);
-
-                CREATE INDEX IF NOT EXISTS idx_metadata_unique_reference
-                    ON metadata(segment, input_id) WHERE type = '_unique_reference';
+                {SCHEMA}
 
                 BEGIN;
                 ",
                 Self::VERSION
             ))
             .sqlite()?;
-        add_key_columns(&connection)?;
 
         Ok(SqliteLog {
             state: Mutex::new(State {
                 connection,
+                names: Names::default(),
                 pending: 0,
                 pool: InputPool::default(),
                 output_parses: HashMap::new(),
@@ -229,6 +253,143 @@ impl State {
         }
     }
 
+    /// The id of the channel `name`, added without a type if it isn't logged yet.
+    fn channel_id(&mut self, name: &str) -> Result<i64, LogError> {
+        name_id(
+            &self.connection,
+            &mut self.names.channels,
+            "SELECT id FROM channels WHERE name = ?1",
+            "INSERT INTO channels (name) VALUES (?1)",
+            name,
+        )
+    }
+
+    fn reference_id(&mut self, name: &str) -> Result<i64, LogError> {
+        name_id(
+            &self.connection,
+            &mut self.names.references,
+            "SELECT id FROM reference_names WHERE name = ?1",
+            "INSERT INTO reference_names (name) VALUES (?1)",
+            name,
+        )
+    }
+
+    fn effect(&mut self, name: &str) -> Result<Option<EffectRow>, LogError> {
+        if let Some(effect) = self.names.effects.get(name) {
+            return Ok(Some(effect.clone()));
+        }
+        let effect = self
+            .connection
+            .prepare_cached("SELECT id, namespace, resource, action FROM effects WHERE name = ?1")
+            .sqlite()?
+            .query_row([name], |row| {
+                Ok(EffectRow {
+                    id: row.get(0)?,
+                    key: EffectKey {
+                        namespace: row.get(1)?,
+                        resource: row.get(2)?,
+                        action: row.get(3)?,
+                    },
+                })
+            })
+            .optional()
+            .sqlite()?;
+        if let Some(effect) = &effect {
+            self.names.effects.insert(name.to_string(), effect.clone());
+        }
+        Ok(effect)
+    }
+
+    /// The id of the effect `name`, added with the key its name gives if it isn't logged yet.
+    fn effect_id(&mut self, name: &str) -> Result<i64, LogError> {
+        match self.effect(name)? {
+            Some(effect) => Ok(effect.id),
+            None => self.write_effect(name, &EffectKey::parse(name), None),
+        }
+    }
+
+    /// Adds or updates the effect `name`, keeping a channel it already has if `channel` is `None`.
+    fn write_effect(
+        &mut self,
+        name: &str,
+        key: &EffectKey,
+        channel: Option<&str>,
+    ) -> Result<i64, LogError> {
+        let channel_id = channel.map(|name| self.channel_id(name)).transpose()?;
+        let id = self
+            .connection
+            .prepare_cached(
+                "INSERT INTO effects (name, namespace, resource, action, channel_id)
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT (name) DO UPDATE SET
+                    namespace = excluded.namespace,
+                    resource = excluded.resource,
+                    action = excluded.action,
+                    channel_id = coalesce(excluded.channel_id, channel_id)
+                RETURNING id",
+            )
+            .sqlite()?
+            .query_row(
+                rusqlite::params![name, key.namespace, key.resource, key.action, channel_id],
+                |row| row.get(0),
+            )
+            .sqlite()?;
+        let key = key.clone();
+        self.names
+            .effects
+            .insert(name.to_string(), EffectRow { id, key });
+        Ok(id)
+    }
+
+    fn describe_effect(
+        &mut self,
+        name: &str,
+        key: &EffectKey,
+        channel: Option<&str>,
+    ) -> Result<i64, LogError> {
+        let id = self.write_effect(name, key, channel)?;
+        self.names.described.insert(name.to_string());
+        Ok(id)
+    }
+
+    /// The id of `input`'s effect, described from `input` if it hasn't been yet.
+    fn input_effect_id(&mut self, input: &Input) -> Result<i64, LogError> {
+        if self.names.described.contains(&input.effect) {
+            self.effect_id(&input.effect)
+        } else {
+            self.describe_effect(&input.effect, &input.key, input.channel.as_deref())
+        }
+    }
+
+    fn insert_metadata(&mut self, metadata: &Metadata) -> Result<(), LogError> {
+        let channel_id = metadata
+            .channel
+            .as_deref()
+            .map(|name| self.channel_id(name))
+            .transpose()?;
+        let effect_id = metadata
+            .effect
+            .as_deref()
+            .map(|name| self.effect_id(name))
+            .transpose()?;
+        self.connection
+            .prepare_cached(
+                "INSERT INTO metadata (type, channel_id, effect_id, input_id, output_id, timestamp, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .sqlite()?
+            .execute(rusqlite::params![
+                metadata.kind,
+                channel_id,
+                effect_id,
+                metadata.input_id.map(|id| id as i64),
+                metadata.output_id.map(|id| id as i64),
+                metadata.timestamp.map(|t| t.as_millisecond()),
+                metadata.data.as_ref().map(ToString::to_string),
+            ])
+            .sqlite()?;
+        Ok(())
+    }
+
     fn track(&mut self, effect: &str) -> Result<(), LogError> {
         if !self.pool.is_tracked(effect) {
             load_effect(&self.connection, &mut self.pool, effect)?;
@@ -246,7 +407,10 @@ impl State {
 
     fn track_output(&mut self, effect: &str, parse: OutputParse) -> Result<(), LogError> {
         if !self.pool.is_tracked(&output_pool_key(effect, parse)) {
-            load_output(&self.connection, &mut self.pool, effect, parse)?;
+            let unparsed = load_output(&self.connection, &mut self.pool, effect, parse)?;
+            for metadata in &unparsed {
+                self.insert_metadata(metadata)?;
+            }
             self.output_parses
                 .entry(effect.to_string())
                 .or_default()
@@ -266,7 +430,9 @@ impl State {
         }
         let effect: Option<String> = self
             .connection
-            .prepare_cached("SELECT effect FROM inputs WHERE id = ?1")
+            .prepare_cached(
+                "SELECT e.name FROM inputs i JOIN effects e ON e.id = i.effect_id WHERE i.id = ?1",
+            )
             .sqlite()?
             .query_row(rusqlite::params![input_id as i64], |row| row.get(0))
             .optional()
@@ -284,10 +450,9 @@ impl State {
                     }
                 }
                 Ok(false) => {}
-                Err(error) => insert_metadata(
-                    &self.connection,
-                    &unparsed_output(&effect, parse, input_id, output_id, error),
-                )?,
+                Err(error) => self.insert_metadata(&unparsed_output(
+                    &effect, parse, input_id, output_id, error,
+                ))?,
             }
         }
         Ok(())
@@ -317,15 +482,15 @@ impl Drop for SqliteLog {
     }
 }
 
-/// Starts tracking `effect` in `pool`, seeded with its logged input ids and replaying its
-/// `_unique_reference` markers.
+/// Starts tracking `effect` in `pool`, seeded with its logged input ids and replaying its unique
+/// draws.
 fn load_effect(
     connection: &Connection,
     pool: &mut InputPool<u64>,
     effect: &str,
 ) -> Result<(), LogError> {
     let ids = connection
-        .prepare_cached("SELECT id FROM inputs WHERE effect = ?1 ORDER BY id ASC")
+        .prepare_cached("SELECT id FROM inputs WHERE effect_id = (SELECT id FROM effects WHERE name = ?1) ORDER BY id")
         .sqlite()?
         .query_map(rusqlite::params![effect], |row| row.get::<_, i64>(0))
         .sqlite()?
@@ -337,26 +502,28 @@ fn load_effect(
 }
 
 /// Starts tracking the pool of `effect`'s inputs that have an output `parse` can read, seeded from
-/// the logged outputs and replaying its `_unique_reference` markers. Notes logged outputs `parse`
-/// can't read that have no `unparsed_output` row yet.
+/// the logged outputs and replaying its unique draws. Returns `unparsed_output` rows for the logged
+/// outputs `parse` can't read that have none yet.
 fn load_output(
     connection: &Connection,
     pool: &mut InputPool<u64>,
     effect: &str,
     parse: OutputParse,
-) -> Result<(), LogError> {
+) -> Result<Vec<Metadata>, LogError> {
     let mut statement = connection
-        .prepare_cached(&format!(
-            "SELECT o.rowid, o.input_id, o.data, EXISTS (
+        .prepare_cached(
+            "SELECT o.id, o.input_id, o.data, EXISTS (
                 SELECT 1 FROM metadata m WHERE m.type = 'unparsed_output'
-                AND m.output_id = o.rowid AND m.data ->> 'parse' = ?2
+                AND m.output_id = o.id AND m.data ->> 'parse' = ?2
             )
-            FROM outputs o JOIN inputs i ON i.id = o.input_id
-            WHERE i.effect = ?1 AND o.level != 'error' AND NOT EXISTS (
-                SELECT 1 FROM metadata m WHERE m.input_id = o.input_id AND {FAILED_INPUT_SQL}
+            FROM outputs o
+            JOIN inputs i ON i.id = o.input_id
+            JOIN effects e ON e.id = i.effect_id
+            WHERE e.name = ?1 AND o.level != 'error' AND NOT EXISTS (
+                SELECT 1 FROM execs x WHERE x.input_id = o.input_id AND x.exit_status IS NOT 0
             )
-            ORDER BY o.rowid"
-        ))
+            ORDER BY o.id",
+        )
         .sqlite()?;
     let rows = statement
         .query_map(rusqlite::params![effect, parse.as_str()], |row| {
@@ -385,13 +552,10 @@ fn load_output(
             Err(_) => {}
         }
     }
-    drop(statement);
-    for metadata in &unparsed {
-        insert_metadata(connection, metadata)?;
-    }
     let key = output_pool_key(effect, parse);
     pool.track(&key, ids);
-    replay_unique(connection, pool, effect, &key)
+    replay_unique(connection, pool, effect, &key)?;
+    Ok(unparsed)
 }
 
 /// Marks the inputs of `effect` that unique cursors have drawn as consumed in `pool_key`'s pool.
@@ -403,9 +567,10 @@ fn replay_unique(
 ) -> Result<(), LogError> {
     let mut markers = connection
         .prepare_cached(
-            "SELECT DISTINCT m.segment, m.input_id FROM metadata m
-        JOIN inputs i ON i.id = m.input_id
-        WHERE m.type = '_unique_reference' AND i.effect = ?1",
+            "SELECT d.cursor, d.input_id FROM _unique_draws d
+            JOIN inputs i ON i.id = d.input_id
+            JOIN effects e ON e.id = i.effect_id
+            WHERE e.name = ?1",
         )
         .sqlite()?;
     let rows = markers
@@ -420,71 +585,63 @@ fn replay_unique(
     Ok(())
 }
 
-fn insert_metadata_row(
+/// The id of `name`, cached in `ids`, inserting it if `select` doesn't find it.
+fn name_id(
     connection: &Connection,
-    kind: &str,
-    input_id: Option<u64>,
-    output_id: Option<u64>,
-    data: Option<&serde_json::Value>,
-    segment: Option<&str>,
-    timestamp: Option<Timestamp>,
-) -> Result<(), LogError> {
-    connection
-        .prepare_cached(
-            "INSERT INTO metadata (type, input_id, output_id, data, segment, timestamp) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        ).sqlite()?
-        .execute(rusqlite::params![
-            kind,
-            input_id.map(|id| id as i64),
-            output_id.map(|id| id as i64),
-            data.map(|v| v.to_string()),
-            segment,
-            timestamp.map(|t| t.as_millisecond()),
-        ]).sqlite()?;
-    Ok(())
-}
-
-fn insert_metadata(connection: &Connection, metadata: &Metadata) -> Result<(), LogError> {
-    insert_metadata_row(
-        connection,
-        &metadata.kind,
-        metadata.input_id,
-        metadata.output_id,
-        metadata.data.as_ref(),
-        metadata.segment.as_deref(),
-        metadata.timestamp,
-    )
+    ids: &mut HashMap<String, i64>,
+    select: &str,
+    insert: &str,
+    name: &str,
+) -> Result<i64, LogError> {
+    if let Some(id) = ids.get(name) {
+        return Ok(*id);
+    }
+    let found = connection
+        .prepare_cached(select)
+        .sqlite()?
+        .query_row([name], |row| row.get(0))
+        .optional()
+        .sqlite()?;
+    let id = match found {
+        Some(id) => id,
+        None => connection
+            .prepare_cached(insert)
+            .sqlite()?
+            .insert([name])
+            .sqlite()?,
+    };
+    ids.insert(name.to_string(), id);
+    Ok(id)
 }
 
 impl LogWriter for SqliteLog {
     fn push_input(&self, input: Input) -> Result<(), LogError> {
         let mut state = self.state();
         state.check()?;
+        let effect_id = state.input_effect_id(&input)?;
         state
             .connection
             .prepare_cached(
-                "INSERT INTO inputs (id, effect, timestamp, data, metadata, namespace, resource, action) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO inputs (id, effect_id, timestamp, data, metadata) VALUES (?1, ?2, ?3, ?4, ?5)",
             ).sqlite()?
             .execute(rusqlite::params![
                 input.id as i64,
-                input.effect,
+                effect_id,
                 input.timestamp.as_millisecond(),
                 serde_json::to_string(&input.data)?,
                 serde_json::to_string(&input.metadata)?,
-                input.key.namespace,
-                input.key.resource,
-                input.key.action,
             ]).sqlite()?;
 
         for reference in &input.references {
+            let reference_id = state.reference_id(&reference.reference)?;
             state
                 .connection
                 .prepare_cached(
-                    "INSERT INTO input_references (input_id, reference, referenced_input_id) VALUES (?1, ?2, ?3)",
+                    "INSERT INTO input_references (input_id, reference_id, referenced_input_id) VALUES (?1, ?2, ?3)",
                 ).sqlite()?
                 .execute(rusqlite::params![
                     input.id as i64,
-                    reference.reference,
+                    reference_id,
                     reference.input_id as i64,
                 ]).sqlite()?;
         }
@@ -496,15 +653,16 @@ impl LogWriter for SqliteLog {
     fn push_output(&self, output: Output) -> Result<(), LogError> {
         let mut state = self.state();
         state.check()?;
+        let channel_id = state.channel_id(&output.channel)?;
         state
             .connection
             .prepare_cached(
-                "INSERT INTO outputs (input_id, timestamp, channel, level, data, metadata) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO outputs (input_id, timestamp, channel_id, level, data, metadata) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             ).sqlite()?
             .execute(rusqlite::params![
                 output.input_id.map(|id| id as i64),
                 output.timestamp.as_millisecond(),
-                output.channel,
+                channel_id,
                 match output.level {
                     Level::Error => "error",
                     Level::Warning => "warning",
@@ -521,10 +679,54 @@ impl LogWriter for SqliteLog {
     fn push_metadata(&self, metadata: Metadata) -> Result<(), LogError> {
         let mut state = self.state();
         state.check()?;
-        insert_metadata(&state.connection, &metadata)?;
-        if let Some(input_id) = failed_input(&metadata) {
-            state.failed.insert(input_id);
+        state.insert_metadata(&metadata)?;
+        state.record()
+    }
+
+    fn push_exec(&self, exec: ExecRun) -> Result<(), LogError> {
+        let mut state = self.state();
+        state.check()?;
+        state
+            .connection
+            .prepare_cached(
+                "INSERT INTO execs (input_id, started_at, ended_at, exit_status) VALUES (?1, ?2, ?3, ?4)",
+            )
+            .sqlite()?
+            .execute(rusqlite::params![
+                exec.input_id as i64,
+                exec.started_at.as_millisecond(),
+                exec.ended_at.as_millisecond(),
+                exec.exit_status,
+            ])
+            .sqlite()?;
+        if exec.failed() {
+            state.failed.insert(exec.input_id);
         }
+        state.record()
+    }
+
+    fn describe_channel(&self, name: &str, kind: &str) -> Result<(), LogError> {
+        let mut state = self.state();
+        state.check()?;
+        let id = state.channel_id(name)?;
+        state
+            .connection
+            .prepare_cached("UPDATE channels SET type = ?2 WHERE id = ?1")
+            .sqlite()?
+            .execute(rusqlite::params![id, kind])
+            .sqlite()?;
+        state.record()
+    }
+
+    fn describe_effect(
+        &self,
+        name: &str,
+        key: &EffectKey,
+        channel: Option<&str>,
+    ) -> Result<(), LogError> {
+        let mut state = self.state();
+        state.check()?;
+        state.describe_effect(name, key, channel)?;
         state.record()
     }
 
@@ -552,7 +754,9 @@ fn sql_value_to_json(value: SqlValue) -> Result<serde_json::Value, LogError> {
 fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
     let row = connection
         .prepare_cached(
-            "SELECT id, effect, timestamp, data, metadata, namespace, resource, action FROM inputs ORDER BY id DESC LIMIT 1",
+            "SELECT i.id, e.name, i.timestamp, i.data, i.metadata, e.namespace, e.resource, e.action
+            FROM inputs i CROSS JOIN effects e ON e.id = i.effect_id
+            ORDER BY i.id DESC LIMIT 1",
         )
         .sqlite()?
         .query_row([], |row| {
@@ -561,7 +765,11 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
             let timestamp: i64 = row.get(2)?;
             let data: String = row.get(3)?;
             let metadata: String = row.get(4)?;
-            let key = row_key(&effect, row.get(5)?, row.get(6)?, row.get(7)?);
+            let key = EffectKey {
+                namespace: row.get(5)?,
+                resource: row.get(6)?,
+                action: row.get(7)?,
+            };
             Ok((id, effect, key, timestamp, data, metadata))
         })
         .optional()
@@ -586,23 +794,23 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
 fn query_next_for_effect(
     connection: &Connection,
     key: &str,
+    effect: &EffectRow,
     after_id: u64,
 ) -> Result<Option<Arc<Input>>, LogError> {
     let row = connection
         .prepare_cached(
-            "SELECT id, timestamp, data, metadata, namespace, resource, action FROM inputs WHERE effect = ?1 AND id > ?2 ORDER BY id LIMIT 1",
+            "SELECT id, timestamp, data, metadata FROM inputs WHERE effect_id = ?1 AND id > ?2 ORDER BY id LIMIT 1",
         ).sqlite()?
-        .query_row(rusqlite::params![key, after_id as i64], |row| {
+        .query_row(rusqlite::params![effect.id, after_id as i64], |row| {
             let id: i64 = row.get(0)?;
             let timestamp: i64 = row.get(1)?;
             let data: String = row.get(2)?;
             let metadata: String = row.get(3)?;
-            let qualified_key = row_key(key, row.get(4)?, row.get(5)?, row.get(6)?);
-            Ok((id, qualified_key, timestamp, data, metadata))
+            Ok((id, timestamp, data, metadata))
         })
         .optional().sqlite()?;
 
-    let Some((id, qualified_key, timestamp, data, metadata)) = row else {
+    let Some((id, timestamp, data, metadata)) = row else {
         return Ok(None);
     };
 
@@ -611,25 +819,27 @@ fn query_next_for_effect(
         references: vec![],
         id: id as u64,
         effect: key.to_string(),
-        key: qualified_key,
+        key: effect.key.clone(),
         timestamp: timestamp_from_millis(timestamp),
         data: serde_json::from_str(&data)?,
         metadata: serde_json::from_str(&metadata)?,
     })))
 }
 
-fn query_by_id(connection: &Connection, key: &str, id: u64) -> Result<Input, LogError> {
-    let (qualified_key, timestamp, data, metadata) = connection
-        .prepare_cached(
-            "SELECT timestamp, data, metadata, namespace, resource, action FROM inputs WHERE id = ?1",
-        )
+fn query_by_id(
+    connection: &Connection,
+    key: &str,
+    effect: &EffectRow,
+    id: u64,
+) -> Result<Input, LogError> {
+    let (timestamp, data, metadata) = connection
+        .prepare_cached("SELECT timestamp, data, metadata FROM inputs WHERE id = ?1")
         .sqlite()?
         .query_row(rusqlite::params![id as i64], |row| {
             let timestamp: i64 = row.get(0)?;
             let data: String = row.get(1)?;
             let metadata: String = row.get(2)?;
-            let qualified_key = row_key(key, row.get(3)?, row.get(4)?, row.get(5)?);
-            Ok((qualified_key, timestamp, data, metadata))
+            Ok((timestamp, data, metadata))
         })
         .sqlite()?;
 
@@ -638,7 +848,7 @@ fn query_by_id(connection: &Connection, key: &str, id: u64) -> Result<Input, Log
         references: vec![],
         id,
         effect: key.to_string(),
-        key: qualified_key,
+        key: effect.key.clone(),
         timestamp: timestamp_from_millis(timestamp),
         data: serde_json::from_str(&data)?,
         metadata: serde_json::from_str(&metadata)?,
@@ -649,19 +859,21 @@ fn query_random_for_effect(
     connection: &Connection,
     pool: &InputPool<u64>,
     key: &str,
+    effect: &EffectRow,
     pool_key: &str,
     rng: &mut Rng,
 ) -> Result<Option<Arc<Input>>, LogError> {
     let Some(id) = pool.random(pool_key, rng) else {
         return Ok(None);
     };
-    Ok(Some(Arc::new(query_by_id(connection, key, id)?)))
+    Ok(Some(Arc::new(query_by_id(connection, key, effect, id)?)))
 }
 
 fn query_unique_for_effect(
     connection: &Connection,
     pool: &mut InputPool<u64>,
     key: &str,
+    effect: &EffectRow,
     pool_key: &str,
     cursor: &str,
     rng: &mut Rng,
@@ -669,17 +881,13 @@ fn query_unique_for_effect(
     let Some(id) = pool.take(pool_key, cursor, rng) else {
         return Ok(None);
     };
-    let input = query_by_id(connection, key, id)?;
+    let input = query_by_id(connection, key, effect, id)?;
 
-    insert_metadata_row(
-        connection,
-        "_unique_reference",
-        Some(input.id),
-        None,
-        None,
-        Some(cursor),
-        None,
-    )?;
+    connection
+        .prepare_cached("INSERT OR IGNORE INTO _unique_draws (cursor, input_id) VALUES (?1, ?2)")
+        .sqlite()?
+        .execute(rusqlite::params![cursor, input.id as i64])
+        .sqlite()?;
 
     Ok(Some(Arc::new(input)))
 }
@@ -690,7 +898,7 @@ fn query_outputs_for_input(
 ) -> Result<Vec<Output>, LogError> {
     let mut statement = connection
         .prepare_cached(
-            "SELECT channel, timestamp, level, data, metadata FROM outputs WHERE input_id = ?1 ORDER BY rowid",
+            "SELECT channel, timestamp, level, data, metadata FROM view_outputs WHERE input_id = ?1 ORDER BY id",
         )
         .sqlite()?;
     let rows = statement
@@ -732,7 +940,10 @@ impl LogReader for SqliteLog {
 
     fn next_for_effect(&self, key: &str, after_id: u64) -> Option<Arc<Input>> {
         let mut state = self.state();
-        let result = query_next_for_effect(&state.connection, key, after_id);
+        let result = state.effect(key).and_then(|effect| match effect {
+            Some(effect) => query_next_for_effect(&state.connection, key, &effect, after_id),
+            None => Ok(None),
+        });
         state.lookup(result)
     }
 
@@ -745,7 +956,10 @@ impl LogReader for SqliteLog {
         let mut state = self.state();
         let pool_key = filter.pool_key(key);
         let result = state.track_filtered(key, filter).and_then(|()| {
-            query_random_for_effect(&state.connection, &state.pool, key, &pool_key, rng)
+            let Some(effect) = state.effect(key)? else {
+                return Ok(None);
+            };
+            query_random_for_effect(&state.connection, &state.pool, key, &effect, &pool_key, rng)
         });
         state.lookup(result)
     }
@@ -761,10 +975,14 @@ impl LogReader for SqliteLog {
         let state_ref = &mut *state;
         let pool_key = filter.pool_key(key);
         let result = state_ref.track_filtered(key, filter).and_then(|()| {
+            let Some(effect) = state_ref.effect(key)? else {
+                return Ok(None);
+            };
             query_unique_for_effect(
                 &state_ref.connection,
                 &mut state_ref.pool,
                 key,
+                &effect,
                 &pool_key,
                 cursor,
                 rng,
@@ -820,7 +1038,7 @@ mod tests {
     fn a_log_of_another_version_is_refused_and_left_unchanged() {
         let tmp = TempDir::new().unwrap();
         open(tmp.path())
-            .execute_batch("CREATE TABLE inputs (id INTEGER); PRAGMA user_version = 2;")
+            .execute_batch("CREATE TABLE inputs (id INTEGER); PRAGMA user_version = 1;")
             .unwrap();
 
         let error = SqliteLog::in_dir(tmp.path()).unwrap_err();
@@ -828,13 +1046,13 @@ mod tests {
         assert!(matches!(
             error,
             LogError::UnsupportedVersion {
-                found: Some(2),
-                supported: 1,
+                found: Some(1),
+                supported: 2,
                 ..
             }
         ));
-        assert!(error.to_string().contains("uses log version 2"), "{error}");
-        assert_eq!(user_version(tmp.path()), 2);
+        assert!(error.to_string().contains("uses log version 1"), "{error}");
+        assert_eq!(user_version(tmp.path()), 1);
         let journal_mode: String = open(tmp.path())
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap();
@@ -882,40 +1100,116 @@ mod tests {
         assert_eq!(log.next_for_effect("user.post", 0).unwrap().key, key);
         assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
         let columns = log
-            .query("SELECT json_array(namespace, resource, action) FROM inputs WHERE id = 1")
+            .query("SELECT json_array(namespace, resource, action) FROM effects WHERE name = 'user.post'")
             .unwrap();
         assert_eq!(columns, serde_json::json!(r#"["shop","user","post"]"#));
         let resource = log
-            .query("SELECT resource FROM inputs WHERE id = 2")
+            .query("SELECT resource FROM effects WHERE name = 'ping'")
             .unwrap();
         assert_eq!(resource, serde_json::Value::Null);
     }
 
     #[test]
-    fn a_log_written_before_the_key_columns_gains_them() {
+    fn described_effects_and_channels_are_listed_without_any_input() {
         let tmp = TempDir::new().unwrap();
-        open(tmp.path())
-            .execute_batch(&format!(
-                "CREATE TABLE inputs (id INTEGER NOT NULL, effect TEXT NOT NULL, timestamp INTEGER NOT NULL, data TEXT NOT NULL, metadata TEXT NOT NULL);
-                INSERT INTO inputs VALUES (1, 'user.post', 0, '1', '[]');
-                PRAGMA user_version = {};",
-                SqliteLog::VERSION
-            ))
+        let log = SqliteLog::in_dir(tmp.path()).unwrap();
+        let key = crate::EffectKey::parse("user.post").namespace("shop");
+        log.describe_effect("user.post", &key, Some("api")).unwrap();
+        log.describe_effect("idle", &crate::EffectKey::new("idle"), None)
             .unwrap();
+        log.describe_channel("api", "exec").unwrap();
+        log.describe_channel("unused", "stdout").unwrap();
+
+        let row = |sql: &str| log.query(sql).unwrap();
+        assert_eq!(
+            row(
+                "SELECT json_array(e.namespace, e.resource, e.action, c.name, c.type)
+                FROM effects e JOIN channels c ON c.id = e.channel_id"
+            ),
+            r#"["shop","user","post","api","exec"]"#
+        );
+        assert_eq!(
+            row("SELECT count(*) FROM effects WHERE channel_id IS NULL"),
+            1
+        );
+        assert_eq!(
+            row("SELECT type FROM channels WHERE name = 'unused'"),
+            "stdout"
+        );
+    }
+
+    #[test]
+    fn an_effect_never_described_is_recorded_from_its_first_input() {
+        let tmp = TempDir::new().unwrap();
+        let log = SqliteLog::in_dir(tmp.path()).unwrap();
+        log.push_metadata(Metadata::new("skipped").effect("user.post"))
+            .unwrap();
+        let key = crate::EffectKey::parse("user.post").namespace("shop");
+        log.push_input(
+            Input::new(1, "user.post", Timestamp::now(), serde_json::json!(1))
+                .key(key.clone())
+                .channel("api"),
+        )
+        .unwrap();
+
+        assert_eq!(log.last().unwrap().key, key);
+        assert_eq!(
+            log.query("SELECT json_array(effect, channel) FROM view_inputs")
+                .unwrap(),
+            r#"["user.post","api"]"#
+        );
+        assert_eq!(log.query("SELECT count(*) FROM effects").unwrap(), 1);
+        assert_eq!(
+            log.query("SELECT count(*) FROM metadata WHERE effect_id IS NULL")
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn names_keep_their_ids_when_the_log_reopens() {
+        let tmp = TempDir::new().unwrap();
+        for id in 1..=2 {
+            let log = SqliteLog::in_dir(tmp.path()).unwrap();
+            log.describe_channel("api", "exec").unwrap();
+            log.push_input(
+                Input::new(id, "ping", Timestamp::now(), serde_json::json!(1)).channel("api"),
+            )
+            .unwrap();
+            log.push_output(Output::new("api", Level::Info, "ok").input_id(id))
+                .unwrap();
+        }
 
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
+        for table in ["effects", "channels"] {
+            let count = log.query(&format!("SELECT count(*) FROM {table}")).unwrap();
+            assert_eq!(count, 1, "{table}");
+        }
         assert_eq!(
-            log.next_for_effect("user.post", 0).unwrap().key,
-            crate::EffectKey::parse("user.post")
+            log.query("SELECT count(*) FROM view_outputs WHERE channel = 'api'")
+                .unwrap(),
+            2
         );
-        log.push_input(Input::new(
-            2,
-            "ping",
-            Timestamp::now(),
-            serde_json::json!(1),
-        ))
-        .unwrap();
-        assert_eq!(log.last().unwrap().key, crate::EffectKey::new("ping"));
+    }
+
+    #[test]
+    fn view_inputs_is_filtered_by_effect_with_an_index() {
+        let tmp = TempDir::new().unwrap();
+        drop(SqliteLog::in_dir(tmp.path()).unwrap());
+        let connection = open(tmp.path());
+        let mut statement = connection
+            .prepare("EXPLAIN QUERY PLAN SELECT data FROM view_inputs WHERE effect = 'a'")
+            .unwrap();
+        let plan: Vec<String> = statement
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("idx_inputs_effect_id")),
+            "{plan:?}"
+        );
     }
 
     #[test]
@@ -987,7 +1281,7 @@ mod tests {
         let conn = open(tmp.path());
 
         let (effect, input_metadata): (String, String) = conn
-            .query_row("SELECT effect, metadata FROM inputs", [], |row| {
+            .query_row("SELECT effect, metadata FROM view_inputs", [], |row| {
                 Ok((row.get(0)?, row.get(1)?))
             })
             .unwrap();
@@ -1030,7 +1324,8 @@ mod tests {
             input_id: None,
             output_id: None,
             data: None,
-            segment: None,
+            channel: None,
+            effect: None,
             timestamp: Some(Timestamp::from_millisecond(1_700_000_000_123).unwrap()),
         })
         .unwrap();
@@ -1071,12 +1366,15 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let log = SqliteLog::in_dir(tmp.path()).unwrap();
 
+        log.push_output(Output::new("api", Level::Info, "sent"))
+            .unwrap();
         log.push_metadata(Metadata {
             kind: "delivery_failed".into(),
             input_id: None,
-            output_id: Some(7),
+            output_id: Some(1),
             data: None,
-            segment: None,
+            channel: None,
+            effect: None,
             timestamp: None,
         })
         .unwrap();
@@ -1087,7 +1385,7 @@ mod tests {
         let output_id: Option<i64> = conn
             .query_row("SELECT output_id FROM metadata", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(output_id, Some(7));
+        assert_eq!(output_id, Some(1));
     }
 
     #[test]

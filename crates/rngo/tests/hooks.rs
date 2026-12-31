@@ -1,7 +1,10 @@
 #![cfg(unix)]
 
 use rngo::hooks::{Hook, HookStatus, Hooks, Phase, Run};
-use rngo::{Dialect, LogError, LogWriter, Metadata, Output, ProxyBuilder, StopHandle, spec};
+use rngo::{
+    Dialect, EffectKey, ExecRun, LogError, LogWriter, Metadata, Output, ProxyBuilder, StopHandle,
+    spec,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -25,16 +28,35 @@ impl LogWriter for Recording {
         self.metadata.lock().unwrap().push(metadata);
         Ok(())
     }
+    fn push_exec(&self, _exec: ExecRun) -> Result<(), LogError> {
+        Ok(())
+    }
+    fn describe_channel(&self, _name: &str, _kind: &str) -> Result<(), LogError> {
+        Ok(())
+    }
+    fn describe_effect(
+        &self,
+        _name: &str,
+        _key: &EffectKey,
+        _channel: Option<&str>,
+    ) -> Result<(), LogError> {
+        Ok(())
+    }
 }
 
 impl Recording {
+    /// The data of each `hook` row, with the row's channel.
     fn hook_rows(&self) -> Vec<Value> {
         self.metadata
             .lock()
             .unwrap()
             .iter()
             .filter(|m| m.kind == "hook")
-            .filter_map(|m| m.data.clone())
+            .filter_map(|m| {
+                let mut data = m.data.clone()?;
+                data["channel"] = json!(m.channel);
+                Some(data)
+            })
             .collect()
     }
 

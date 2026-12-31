@@ -267,22 +267,22 @@ impl Batch {
         let status = child.wait();
         super::join_readers(&mut readers);
         let status = status.map_err(|e| self.write_error(e))?;
-        self.outputs.metadata(
-            Metadata::new("batch")
-                .segment(&self.channel_key)
-                .data(json!({
-                    "channel": self.channel_key,
-                    "batch": number,
-                    "effect": file.effect,
-                    "table": table,
-                    "first_input_id": file.first_input_id,
-                    "last_input_id": file.last_input_id,
-                    "size": file.inputs,
-                    "started_at": started_at.as_millisecond(),
-                    "ended_at": Timestamp::now().as_millisecond(),
-                    "exit_status": status.code(),
-                })),
-        );
+        let mut row = Metadata::new("batch")
+            .channel(&self.channel_key)
+            .data(json!({
+                "batch": number,
+                "table": table,
+                "first_input_id": file.first_input_id,
+                "last_input_id": file.last_input_id,
+                "size": file.inputs,
+                "started_at": started_at.as_millisecond(),
+                "ended_at": Timestamp::now().as_millisecond(),
+                "exit_status": status.code(),
+            }));
+        if let Some(effect) = &file.effect {
+            row = row.effect(effect);
+        }
+        self.outputs.metadata(row);
 
         if !status.success() {
             let error = ChannelError::batch(
@@ -688,6 +688,10 @@ impl ChannelBuilder for BatchBuilder {
         }))
     }
 
+    fn kind(&self) -> &str {
+        "batch"
+    }
+
     fn interactive(&self) -> bool {
         false
     }
@@ -942,7 +946,7 @@ mod tests {
         assert_eq!(rows[0]["size"], 2);
     }
 
-    /// The outputs and the `data` of the `batch` metadata rows the channel sent, in order.
+    /// The outputs and the `data` of the `batch` metadata rows the channel sent, each with its `effect`, in order.
     fn drain(rx: &Receiver<LogRow>) -> (Vec<Output>, Vec<Value>) {
         let (mut outputs, mut rows) = (vec![], vec![]);
         while let Ok(row) = rx.try_recv() {
@@ -950,9 +954,12 @@ mod tests {
                 LogRow::Output(output) => outputs.push(output),
                 LogRow::Metadata(metadata) => {
                     assert_eq!(metadata.kind, "batch");
-                    assert_eq!(metadata.segment.as_deref(), Some("db"));
-                    rows.push(metadata.data.unwrap());
+                    assert_eq!(metadata.channel.as_deref(), Some("db"));
+                    let mut row = metadata.data.unwrap();
+                    row["effect"] = json!(metadata.effect);
+                    rows.push(row);
                 }
+                LogRow::Exec(run) => panic!("unexpected {run:?}"),
             }
         }
         (outputs, rows)
@@ -976,7 +983,6 @@ mod tests {
         let (_, rows) = drain(&rx);
         assert_eq!(rows.len(), 2);
         let row = &rows[0];
-        assert_eq!(row["channel"], "db");
         assert_eq!(row["batch"], 1);
         assert_eq!(row["effect"], Value::Null);
         assert_eq!(row["table"], Value::Null);

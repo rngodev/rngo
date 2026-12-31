@@ -61,6 +61,73 @@ A `month` in an expression is 30 days; it used to be 28. To keep the old length,
 
 A log (`log.sqlite`) records the version of its table layout, which the [log reference](https://rngo.dev/docs/reference/log) documents. `rngo` opens only logs of the version it writes, and reports a log of another version, or one written before logs were versioned, without changing it. SQL signals written against one version may need updating for the next.
 
+### Version 2
+
+Written since rngo 0.46. Effects, channels and references are each listed once, in `effects`, `channels` and `reference_names`, and other tables refer to them by id. `view_inputs` and `view_outputs` have every column of `inputs` and `outputs`, plus the names. Version 1 logs aren't converted: run the eval again.
+
+To filter by an effect's or channel's name, use the views:
+
+```sql
+-- version 1
+SELECT count(*) FROM outputs o JOIN inputs i ON i.id = o.input_id
+WHERE i.effect = 'user.post' AND o.channel = 'api'
+-- version 2
+SELECT count(*) FROM view_outputs o JOIN view_inputs i ON i.id = o.input_id
+WHERE i.effect = 'user.post' AND o.channel = 'api'
+```
+
+An output has an `id`. `view_outputs` has no `rowid`:
+
+```sql
+-- version 1
+SELECT o.rowid, o.data FROM outputs o WHERE o.channel = 'api'
+-- version 2
+SELECT o.id, o.data FROM view_outputs o WHERE o.channel = 'api'
+```
+
+An effect's `namespace`, `resource` and `action` are in `effects`:
+
+```sql
+-- version 1
+SELECT count(*) FROM inputs WHERE resource = 'user'
+-- version 2
+SELECT count(*) FROM inputs i JOIN effects e ON e.id = i.effect_id WHERE e.resource = 'user'
+```
+
+Commands run by an `exec` channel are in `execs`, not `metadata`:
+
+```sql
+-- version 1
+SELECT count(*) FROM metadata m JOIN inputs i ON i.id = m.input_id
+WHERE m.type = 'exec' AND i.effect = 'sign-in' AND (m.data ->> 'exit_status') IS NOT 0
+-- version 2
+SELECT count(*) FROM execs x JOIN view_inputs i ON i.id = x.input_id
+WHERE i.effect = 'sign-in' AND x.exit_status IS NOT 0
+```
+
+`metadata` has a `channel_id` and `effect_id` instead of a `segment` and the `channel` and `effect` in `data`. This affects `batch`, `hook`, `skipped` and `unparsed_output`:
+
+```sql
+-- version 1
+SELECT count(*) FROM metadata WHERE type = 'skipped' AND data ->> 'effect' = 'user.post'
+SELECT count(*) FROM metadata WHERE type = 'batch' AND segment = 'db'
+-- version 2
+SELECT count(*) FROM metadata m JOIN effects e ON e.id = m.effect_id
+WHERE m.type = 'skipped' AND e.name = 'user.post'
+SELECT count(*) FROM metadata m JOIN channels c ON c.id = m.channel_id
+WHERE m.type = 'batch' AND c.name = 'db'
+```
+
+A reference's name is in `reference_names`:
+
+```sql
+-- version 1
+SELECT count(*) FROM input_references WHERE reference = 'variables.take'
+-- version 2
+SELECT count(*) FROM input_references r JOIN reference_names n ON n.id = r.reference_id
+WHERE n.name = 'variables.take'
+```
+
 ### Version 1
 
 The first versioned layout: the `inputs`, `outputs` and `metadata` tables as written by rngo 0.40, now stamped with `PRAGMA user_version = 1`. Logs written before versioning can still be read directly with SQLite, but `SqliteLog::in_dir` won't reopen them; start a new log instead.

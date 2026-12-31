@@ -236,7 +236,8 @@ impl From<SkippedInput> for Metadata {
         } = skipped;
 
         Metadata::new("skipped")
-            .data(serde_json::json!({ "effect": effect, "metadata": metadata }))
+            .effect(effect)
+            .data(serde_json::json!({ "metadata": metadata }))
             .timestamp(timestamp)
     }
 }

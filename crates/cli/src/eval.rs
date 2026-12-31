@@ -218,6 +218,7 @@ pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>,
             return Err(error);
         }
     };
+    simulation.describe_effects(sqlite_log.as_ref())?;
     print_header(&simulation);
 
     let stream = if stdout {

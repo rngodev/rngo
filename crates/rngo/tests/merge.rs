@@ -272,7 +272,7 @@ fn a_references_path_runs_through_the_merge() {
 
     let connection = Connection::open(tmp.path().join("log.sqlite")).unwrap();
     let references: Vec<String> = connection
-        .prepare("SELECT DISTINCT reference FROM input_references")
+        .prepare("SELECT name FROM reference_names")
         .unwrap()
         .query_map([], |row| row.get(0))
         .unwrap()

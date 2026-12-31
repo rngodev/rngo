@@ -1,5 +1,5 @@
-use crate::Metadata;
 use crate::effect::generator::GeneratorMetadata;
+use crate::{ExecRun, Metadata};
 use jiff::Timestamp;
 use serde::Serialize;
 use std::sync::mpsc::Sender;
@@ -86,6 +86,7 @@ impl ChannelOutput {
 pub(crate) enum LogRow {
     Output(Output),
     Metadata(Metadata),
+    Exec(ExecRun),
 }
 
 /// Lets a channel report outputs outside of `send` (e.g. from a reader thread), each
@@ -113,5 +114,10 @@ impl OutputSender {
     /// Writes `metadata` to the log as is.
     pub fn metadata(&self, metadata: Metadata) {
         let _ = self.tx.send(LogRow::Metadata(metadata));
+    }
+
+    /// Writes the run of an input's command to the log.
+    pub fn exec(&self, run: ExecRun) {
+        let _ = self.tx.send(LogRow::Exec(run));
     }
 }

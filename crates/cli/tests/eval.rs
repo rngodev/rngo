@@ -972,7 +972,7 @@ fn channel_with_no_effects_is_an_output_source() {
         base.join(".rngo/signals/tail-outputs.yml"),
         &json!({
             "type": "sql",
-            "query": "SELECT COUNT(*) FROM outputs WHERE input_id IS NULL AND channel = 'tail'",
+            "query": "SELECT COUNT(*) FROM view_outputs WHERE input_id IS NULL AND channel = 'tail'",
             "expect": "result == 2"
         }),
     );
@@ -1232,7 +1232,7 @@ fn eval_with_limit(base: &Path, spec: serde_json::Value, limit: u64) {
 fn limited_inputs(base: &Path) -> Vec<(String, i64, String)> {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let mut statement = connection
-        .prepare("SELECT effect, timestamp, data FROM inputs ORDER BY id")
+        .prepare("SELECT effect, timestamp, data FROM view_inputs ORDER BY id")
         .unwrap();
     statement
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -2304,7 +2304,7 @@ fn an_effect_in_a_subdirectory_uses_the_prototype_named_after_it() {
     let connection = rusqlite::Connection::open(rngo_dir.join("evals/last/log.sqlite")).unwrap();
     let (effect, resource, action): (String, String, String) = connection
         .query_row(
-            "SELECT effect, resource, action FROM inputs LIMIT 1",
+            "SELECT name, resource, action FROM effects LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -2475,7 +2475,7 @@ fn setup_runs_around_the_eval_and_its_output_is_logged() {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     let (channel, input_id): (String, Option<i64>) = connection
         .query_row(
-            "SELECT channel, input_id FROM outputs WHERE data = 'truncating'",
+            "SELECT channel, input_id FROM view_outputs WHERE data = 'truncating'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -2504,6 +2504,83 @@ fn a_failed_setup_is_an_error_and_its_rows_are_kept() {
     assert!(error.contains("no database"), "{error}");
     assert_eq!(hook_rows(base)[0]["exit_status"], 1);
     assert_eq!(logged_outcome(base), ("errored".into(), Some(error)));
+    assert_eq!(
+        logged_effects(base),
+        [row("ping", Some("db"), Some("exec"))]
+    );
+}
+
+/// The name, channel and channel type of each effect in the last eval's log.
+fn logged_effects(base: &Path) -> Vec<(String, Option<String>, Option<String>)> {
+    let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    connection
+        .prepare(
+            "SELECT e.name, c.name, c.type FROM effects e
+            LEFT JOIN channels c ON c.id = e.channel_id ORDER BY e.name",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn row(
+    effect: &str,
+    channel: Option<&str>,
+    kind: Option<&str>,
+) -> (String, Option<String>, Option<String>) {
+    (effect.into(), channel.map(Into::into), kind.map(Into::into))
+}
+
+#[test]
+fn effects_and_channels_that_were_never_used_are_logged() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "seed": 1,
+            "start": "2024-01-01",
+            "end": "2024-01-02",
+            "channels": {
+                "api": { "transport": { "type": "exec" } },
+                "unused": { "transport": { "type": "stdout" } }
+            },
+            "effects": {
+                "idle": {
+                    "channel": "api",
+                    "trigger": { "type": "effect", "key": "quiet" },
+                    "generator": { "type": "constant", "value": "true" }
+                },
+                "quiet": {
+                    "generator": { "type": "reference", "effect": "idle" }
+                }
+            },
+            "signals": {
+                "unused-channel": {
+                    "type": "sql",
+                    "query": "SELECT type FROM channels WHERE name = 'unused'",
+                    "expect": "result == 'stdout'"
+                },
+                "idle-effects": {
+                    "type": "sql",
+                    "query": "SELECT count(*) FROM effects WHERE id NOT IN (SELECT effect_id FROM inputs)",
+                    "expect": "result == 2"
+                }
+            }
+        }),
+    );
+
+    assert!(eval(Some(base), EvalOptions::default()).unwrap());
+    assert_eq!(
+        logged_effects(base),
+        [
+            row("idle", Some("api"), Some("exec")),
+            row("quiet", None, None)
+        ]
+    );
 }
 
 #[cfg(unix)]
@@ -2847,7 +2924,7 @@ fn sign_in_spec(base: &Path) {
 fn action_data(base: &Path) -> Vec<serde_json::Value> {
     let connection = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
     connection
-        .prepare("SELECT data FROM inputs WHERE effect = 'action'")
+        .prepare("SELECT data FROM view_inputs WHERE effect = 'action'")
         .unwrap()
         .query_map([], |row| row.get::<_, String>(0))
         .unwrap()
