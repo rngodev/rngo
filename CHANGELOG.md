@@ -18,6 +18,7 @@ Each release has a section named after its version. Changes that break existing 
 
 - **Breaking (specs):** dividing whole numbers in a trigger's rate keeps the fraction, so `3 / 2` is 1.5, not 1. To migrate a rate that relied on rounding down, use `int(3 / 2)`.
 - A trigger's rate that isn't finite, such as one divided by zero, is an error.
+- An effect follows its trigger's rate as it changes. The rate used to be read only when the effect fired, so an effect with a rate of 0 ended, and one with a rate just above 0 could wait past the end of the simulation, however fast the rate grew. Now the rate is read repeatedly between inputs, and an effect fires again once its rate is positive, e.g. with `hz(10, hour) * offset / 86400`. An effect with no `end` ends after 10 years without firing. A trigger that uses `offset` can give different inputs for the same seed than it did before.
 
 ### Added
 

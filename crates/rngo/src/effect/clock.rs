@@ -6,12 +6,19 @@ use rand::RngExt;
 use rand_pcg::Pcg32;
 use rand_seeder::Seeder;
 
-/// Poisson event clock yielding offsets in milliseconds since simulation start; it ends when the rate drops to zero.
+/// How long a clock with no end waits for its next event before it ends: 10 years, in milliseconds.
+const LONGEST_WAIT: f64 = 10.0 * 365.0 * 86_400_000.0;
+
+/// Poisson event clock yielding offsets in milliseconds since simulation start. It reads its rate
+/// repeatedly while it waits for the next event, so it follows a rate that changes, and ends at its
+/// end.
 #[derive(Debug)]
 pub(super) struct Clock {
     key: String,
     rng: Pcg32,
     rate_function: RateFunction,
+    start: i64,
+    end: Option<i64>,
     last: i64,
 }
 
@@ -20,9 +27,48 @@ impl Clock {
         ClockBuilder::new()
     }
 
-    /// The offset most recently yielded, or the start offset before the first.
+    /// The offset most recently yielded, or the start offset before the first. After an error, the
+    /// offset it happened at.
     pub(super) fn last(&self) -> i64 {
         self.last
+    }
+
+    /// How long to use the rate read at `offset` for before reading it again, in milliseconds: 1%
+    /// of the time since the start, from 1 second to 10 minutes. It doesn't depend on the end, so
+    /// moving the end doesn't change the events before it.
+    fn step(&self, offset: f64) -> f64 {
+        ((offset - self.start as f64) / 100.0).clamp(1_000.0, 600_000.0)
+    }
+
+    /// The milliseconds from the last event to the next, given the events `due` until then at a
+    /// constant rate of 1; `None` if the clock ends first.
+    fn wait(&mut self, mut due: f64) -> Result<Option<f64>, String> {
+        if let RateFunction::Fixed(rate) = self.rate_function {
+            return Ok(Some(due / rate * 1000.0));
+        }
+        let mut waited = 0.0;
+        loop {
+            let offset = self.last as f64 + waited;
+            let ended = match self.end {
+                Some(end) => offset > end as f64,
+                None => waited > LONGEST_WAIT,
+            };
+            if ended {
+                return Ok(None);
+            }
+            let rate = self
+                .rate_function
+                .offset_rate(offset / 1000.0)
+                .and_then(|rate| check_rate(rate).map(|()| rate))
+                .inspect_err(|_| self.last = offset as i64)?;
+            let step = self.step(offset);
+            let remaining = due / rate * 1000.0;
+            if remaining <= step {
+                return Ok(Some(waited + remaining));
+            }
+            due -= rate * step / 1000.0;
+            waited += step;
+        }
     }
 }
 
@@ -31,29 +77,21 @@ impl Iterator for Clock {
 
     fn next(&mut self) -> Option<Self::Item> {
         let u: f64 = self.rng.random();
-        let rate = match self.rate_function.offset_rate(self.last as f64 / 1000.0) {
-            Ok(rate) => rate,
-            Err(message) => {
-                return Some(Err(SimulationError::new(
-                    &self.key,
-                    EffectPart::Trigger,
-                    message,
-                )));
+        match self.wait(-u.ln()) {
+            Ok(wait) => {
+                let wait = wait?.round();
+                if !wait.is_finite() {
+                    return None;
+                }
+                self.last = self.last.checked_add(wait as i64)?;
+                Some(Ok(self.last))
             }
-        };
-        if let Err(message) = check_rate(rate) {
-            return Some(Err(SimulationError::new(
+            Err(message) => Some(Err(SimulationError::new(
                 &self.key,
                 EffectPart::Trigger,
                 message,
-            )));
+            ))),
         }
-        let interval = (-u.ln() / rate * 1000.0).round();
-        if !interval.is_finite() {
-            return None;
-        }
-        self.last = self.last.checked_add(interval as i64)?;
-        Some(Ok(self.last))
     }
 }
 
@@ -72,6 +110,7 @@ pub(super) struct ClockBuilder {
     seed: u64,
     rate: ClockRate,
     start_offset: i64,
+    end_offset: Option<i64>,
 }
 
 enum ClockRate {
@@ -86,6 +125,7 @@ impl ClockBuilder {
             seed: 1,
             rate: ClockRate::Expression("hz(1, day)".into()),
             start_offset: 0,
+            end_offset: None,
         }
     }
 
@@ -112,6 +152,12 @@ impl ClockBuilder {
     /// Sets the clock's starting offset in milliseconds since simulation start.
     pub(super) fn start_offset(mut self, offset: i64) -> Self {
         self.start_offset = offset;
+        self
+    }
+
+    /// Sets the last offset, in milliseconds since simulation start, that the clock follows its rate to.
+    pub(super) fn end_offset(mut self, offset: Option<i64>) -> Self {
+        self.end_offset = offset;
         self
     }
 
@@ -195,6 +241,8 @@ impl ClockBuilder {
             key: self.key,
             rng,
             rate_function,
+            start: self.start_offset,
+            end: self.end_offset,
             last: self.start_offset,
         })
     }
@@ -307,10 +355,92 @@ mod tests {
     }
 
     #[test]
-    fn zero_rate_ends_the_clock() {
+    fn an_error_is_at_the_offset_it_happened() {
+        let mut clock = expression_clock("offset < 3600 ? 0 : -1");
+        assert!(clock.next().unwrap().is_err());
+        assert!((3_600_000..3_700_000).contains(&clock.last));
+    }
+
+    #[test]
+    fn a_zero_rate_ends_a_clock_with_no_end_after_ten_years() {
         let mut clock = expression_clock("offset > 0.0 ? 0.0 : 1.0");
         assert!(clock.next().unwrap().is_ok());
         assert!(clock.next().is_none());
+
+        let nine_years = 9 * 365 * 86_400;
+        let mut clock = expression_clock(&format!("offset < {nine_years} ? 0 : 1"));
+        assert!(clock.next().unwrap().unwrap() >= nine_years * 1000);
+    }
+
+    #[test]
+    fn a_fixed_rate_of_zero_ends_the_clock() {
+        assert!(expression_clock("0").next().is_none());
+    }
+
+    const TWO_DAYS: i64 = 2 * 86_400_000;
+
+    fn offsets(expression: &str, seed: u64, start: i64, end: i64) -> Vec<i64> {
+        Clock::builder()
+            .key("c".into())
+            .seed(seed)
+            .expression(expression.into())
+            .start_offset(start)
+            .end_offset(Some(end))
+            .build()
+            .unwrap()
+            .map(Result::unwrap)
+            .take_while(|&offset| offset <= end)
+            .collect()
+    }
+
+    #[test]
+    fn a_clock_follows_its_rate_whatever_the_seed() {
+        for (expression, expected) in [
+            ("hz(10, hour) * offset / 86400", 480.0),
+            ("hz(10, hour) * (0.001 + offset / 86400)", 480.0),
+            ("offset < 3600 ? 0 : hz(10, hour)", 470.0),
+            ("int(offset / 3600) % 2 == 0 ? 0 : hz(10, hour)", 240.0),
+            ("hz(10, hour) * (2 - offset / 86400)", 480.0),
+        ] {
+            let counts: Vec<f64> = (0..50)
+                .map(|seed| offsets(expression, seed, 0, TWO_DAYS).len() as f64)
+                .collect();
+            let mean = counts.iter().sum::<f64>() / counts.len() as f64;
+            assert!(
+                (mean - expected).abs() < expected * 0.05,
+                "{expression}: expected about {expected} on average, got {mean}"
+            );
+            for count in counts {
+                assert!(
+                    (count - expected).abs() < expected * 0.35,
+                    "{expression}: expected about {expected}, got {count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_does_not_fire_while_its_rate_is_zero() {
+        let hour = 3_600_000;
+        for offset in offsets("offset < 3600 ? 0 : hz(10, hour)", 1, 0, TWO_DAYS) {
+            assert!(offset >= hour);
+        }
+    }
+
+    #[test]
+    fn moving_the_end_does_not_change_earlier_offsets() {
+        let expression = "hz(10, hour) * offset / 86400";
+        let short = offsets(expression, 1, 0, TWO_DAYS);
+        let long = offsets(expression, 1, 0, 2 * TWO_DAYS);
+        assert_eq!(short, long[..short.len()]);
+        assert!(long[short.len()] > TWO_DAYS);
+    }
+
+    #[test]
+    fn a_clock_that_starts_late_follows_the_rate_from_there() {
+        let offsets = offsets("hz(10, hour) * offset / 86400", 1, TWO_DAYS / 2, TWO_DAYS);
+        assert!(offsets[0] >= TWO_DAYS / 2);
+        assert!((250..470).contains(&offsets.len()), "{}", offsets.len());
     }
 
     #[test]
