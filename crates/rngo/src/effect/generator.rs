@@ -33,7 +33,8 @@ mod parser;
 pub use parser::{GeneratorParseVisitor, GeneratorParser};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub trait Generator: std::fmt::Debug + Send {
     fn next(&mut self, context: &GeneratorContext) -> GeneratorResult;
@@ -243,6 +244,7 @@ pub struct GeneratorBuildVisitor {
     pub(crate) effect_key: String,
     pub(crate) path: Vec<GeneratorEdge>,
     pub(crate) spec_path: Vec<String>,
+    pub(crate) output_effects: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Clone for GeneratorBuildVisitor {
@@ -253,6 +255,7 @@ impl Clone for GeneratorBuildVisitor {
             effect_key: self.effect_key.clone(),
             path: self.path.clone(),
             spec_path: self.spec_path.clone(),
+            output_effects: Arc::clone(&self.output_effects),
         }
     }
 }
@@ -261,6 +264,15 @@ impl GeneratorBuildVisitor {
     /// The log, for generators that look up earlier inputs.
     pub fn log(&self) -> &Arc<dyn LogReader> {
         &self.log_reader
+    }
+
+    /// Declares that this generator reads the outputs of `effect`'s inputs from the log, so that
+    /// [`Simulation::next_reads_outputs_of`](crate::Simulation::next_reads_outputs_of) names it.
+    pub fn reads_outputs_of(&self, effect: impl Into<String>) {
+        self.output_effects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(effect.into());
     }
 
     /// The key of the effect being built.

@@ -173,6 +173,7 @@ mod tests {
         Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 7,
             effect: "user".to_string(),
             key: crate::EffectKey::parse("user"),

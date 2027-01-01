@@ -304,7 +304,7 @@ impl Run<'_> {
     /// Simulates, then audits; returns whether everything passed, and what was found.
     fn run(self, sqlite_log: &Arc<SqliteLog>) -> Result<(bool, Report), Box<dyn Error>> {
         let Run {
-            simulation,
+            mut simulation,
             mut proxy_builder,
             audit_builder,
             eval_dir,
@@ -354,7 +354,14 @@ impl Run<'_> {
         let mut failure: Option<Box<dyn Error>> = None;
         let mut sent: u64 = 0;
 
-        for item in simulation {
+        loop {
+            if let Err(error) = proxy.wait_for_effects(simulation.next_reads_outputs_of()) {
+                failure = Some(error.into());
+                break;
+            }
+            let Some(item) = simulation.next() else {
+                break;
+            };
             match item {
                 Ok(Step::Input(input)) => {
                     if let Err(error) = proxy.send(&input) {

@@ -2,18 +2,21 @@ pub mod channel;
 pub mod format;
 pub mod hooks;
 pub(crate) mod output;
+mod running;
 mod stop;
 
 use crate::error::{BuildError, BuildErrors};
-use crate::{Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
-use channel::{Channel, ChannelBuildContext, ChannelBuilder, SendContext};
+use crate::{ChannelError, Input, LogError, LogWriter, Metadata, ProxyError, SimpleLog};
+use channel::{Channel, ChannelBuildContext, ChannelBuilder, JobResult, SendContext};
 use hooks::{HookEvent, HookReport, HookRunner, Hooks, OnHook};
 use jiff::Timestamp;
 use output::{LogRow, OutputSender};
+use running::{JobDone, Running};
 use std::collections::HashMap;
+use std::panic;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 pub use stop::StopHandle;
 
@@ -24,7 +27,11 @@ type OnWait = Box<dyn FnMut(Timestamp) + Send>;
 pub struct Proxy {
     log_writer: Arc<dyn LogWriter>,
     channels: HashMap<String, Box<dyn Channel>>,
+    output_tx: Sender<LogRow>,
     output_rx: Receiver<LogRow>,
+    running: Running,
+    /// The first error from a running input, until a call returns it.
+    failure: Option<ChannelError>,
     realtime: bool,
     on_wait: Option<OnWait>,
     stop: StopHandle,
@@ -45,6 +52,11 @@ impl Proxy {
     /// can rely on earlier inputs having arrived. Once stopped, does nothing. The first call records the
     /// `simulation_start` timing. An input naming a channel the proxy doesn't have is
     /// [`ProxyError::UnknownChannel`], and isn't logged.
+    ///
+    /// On a channel whose [`Channel::concurrency`] is above 1, returns once `input` has started.
+    /// Before logging any input, waits for the running inputs it references or was triggered by,
+    /// then for its channel to have room. An error from a running input is returned by a later
+    /// call, which sends nothing.
     pub fn send(&mut self, input: &Input) -> Result<(), ProxyError> {
         if !self.started {
             self.started = true;
@@ -57,7 +69,7 @@ impl Proxy {
 
         if self.realtime && input.timestamp > Timestamp::now() {
             self.flush_last()?;
-            if !self.wait_until(input.timestamp) {
+            if !self.wait_until(input.timestamp)? {
                 return Ok(());
             }
         }
@@ -75,12 +87,33 @@ impl Proxy {
             self.flush_last()?;
         }
 
+        let concurrency = input
+            .channel
+            .as_ref()
+            .and_then(|key| self.channels.get(key))
+            .map_or(1, |channel| channel.concurrency());
+        if !self.wait_for_room(input, concurrency)? {
+            return Ok(());
+        }
+
         self.log_writer.push_input(input.clone())?;
 
         if let Some(channel_key) = &input.channel
             && let Some(channel) = self.channels.get_mut(channel_key)
         {
             self.last_channel = Some(channel_key.clone());
+            if concurrency > 1
+                && let Some(job) = channel.job(input, &SendContext::new())
+            {
+                self.running.start(
+                    input.id,
+                    &input.effect,
+                    channel_key,
+                    job,
+                    self.output_tx.clone(),
+                )?;
+                return self.drain_outputs();
+            }
             let outputs = match channel.send(input, &SendContext::new()) {
                 Ok(outputs) => outputs,
                 Err(error) => {
@@ -114,18 +147,69 @@ impl Proxy {
         Ok(flushed?)
     }
 
+    /// Waits until no input of `effects` is running and logs their outputs. Does nothing unless a
+    /// channel's [`Channel::concurrency`] is above 1. See
+    /// [`Simulation::next_reads_outputs_of`](crate::Simulation::next_reads_outputs_of).
+    pub fn wait_for_effects(&mut self, effects: &[String]) -> Result<(), ProxyError> {
+        self.wait_while(|running| effects.iter().any(|effect| running.has_effect(effect)))?;
+        self.take_failure()
+    }
+
+    /// Waits for the running inputs `input` depends on, and for its channel to have fewer than
+    /// `concurrency` running; returns `false` if stopped meanwhile.
+    fn wait_for_room(&mut self, input: &Input, concurrency: usize) -> Result<bool, ProxyError> {
+        if self.running.is_empty() && self.failure.is_none() {
+            return Ok(true);
+        }
+        self.wait_while(|running| {
+            input
+                .references
+                .iter()
+                .map(|reference| reference.input_id)
+                .chain(input.triggered_by)
+                .any(|id| running.has_input(id))
+                || input
+                    .channel
+                    .as_ref()
+                    .is_some_and(|key| running.on_channel(key) >= concurrency)
+        })?;
+        self.take_failure()?;
+        Ok(!self.stop.is_stopped())
+    }
+
+    /// Logs rows as they arrive until `waiting` is false. `waiting` must only hold while an input
+    /// is running.
+    fn wait_while(&mut self, waiting: impl Fn(&Running) -> bool) -> Result<(), ProxyError> {
+        self.drain_outputs()?;
+        while waiting(&self.running) {
+            let Ok(row) = self.output_rx.recv() else {
+                break;
+            };
+            self.log_row(row)?;
+        }
+        Ok(())
+    }
+
+    fn take_failure(&mut self) -> Result<(), ProxyError> {
+        self.failure
+            .take()
+            .map_or(Ok(()), |error| Err(error.into()))
+    }
+
     /// A handle that can stop this proxy from any thread.
     pub fn stop_handle(&self) -> StopHandle {
         self.stop.clone()
     }
 
     /// Blocks until `timestamp` has passed, calling `on_wait` about once a second meanwhile;
-    /// returns `false` if stopped first.
-    fn wait_until(&mut self, timestamp: Timestamp) -> bool {
+    /// returns `false` if stopped first. Logs what running inputs report meanwhile.
+    fn wait_until(&mut self, timestamp: Timestamp) -> Result<bool, ProxyError> {
         loop {
+            self.drain_outputs()?;
+            self.take_failure()?;
             let remaining = Timestamp::now().duration_until(timestamp);
             if !remaining.is_positive() {
-                return true;
+                return Ok(true);
             }
             let remaining = remaining.unsigned_abs();
 
@@ -134,22 +218,23 @@ impl Proxy {
             }
 
             if self.stop.wait_timeout(remaining.min(WAIT_TICK)) {
-                return false;
+                return Ok(false);
             }
         }
     }
 
-    /// Records the `simulation_end` timing (if anything was sent), finishes every channel, then
-    /// tears down the channels' hooks (running teardown hooks, then stopping services), returning
-    /// the first channel error once all that is done and the outputs are logged. What went wrong
-    /// in hooks meanwhile is in [`Proxy::hook_report`].
+    /// Waits for every running input, records the `simulation_end` timing (if anything was sent),
+    /// finishes every channel, then tears down the channels' hooks (running teardown hooks, then
+    /// stopping services), returning the first channel error once all that is done and the outputs
+    /// are logged. What went wrong in hooks meanwhile is in [`Proxy::hook_report`].
     pub fn finish(&mut self) -> Result<(), ProxyError> {
+        self.wait_while(|running| !running.is_empty())?;
         if self.started && !self.finished {
             self.finished = true;
             self.record_timing("simulation_end")?;
         }
 
-        let mut failure = None;
+        let mut failure = self.failure.take();
         let mut keys: Vec<_> = self.channels.keys().cloned().collect();
         keys.sort();
         for key in keys {
@@ -179,12 +264,48 @@ impl Proxy {
             })))
     }
 
-    fn drain_outputs(&mut self) -> Result<(), LogError> {
+    fn drain_outputs(&mut self) -> Result<(), ProxyError> {
         while let Ok(row) = self.output_rx.try_recv() {
-            match row {
-                LogRow::Output(output) => self.log_writer.push_output(output)?,
-                LogRow::Metadata(metadata) => self.log_writer.push_metadata(metadata)?,
-                LogRow::Exec(run) => self.log_writer.push_exec(run)?,
+            self.log_row(row)?;
+        }
+        Ok(())
+    }
+
+    fn log_row(&mut self, row: LogRow) -> Result<(), ProxyError> {
+        match row {
+            LogRow::Output(output) => self.log_writer.push_output(output)?,
+            LogRow::Metadata(metadata) => self.log_writer.push_metadata(metadata)?,
+            LogRow::Exec(run) => self.log_writer.push_exec(run)?,
+            LogRow::Job(done) => self.finish_job(done)?,
+        }
+        Ok(())
+    }
+
+    /// Logs the results of `done`, and of those held back by it, keeping its error for later.
+    /// Panics if its job did.
+    fn finish_job(&mut self, done: JobDone) -> Result<(), LogError> {
+        let result = match done.result {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                self.failure.get_or_insert(error);
+                JobResult::default()
+            }
+            Err(payload) => {
+                self.running
+                    .finish(done.input_id, done.ended_at, JobResult::default());
+                panic::resume_unwind(payload)
+            }
+        };
+        for finished in self.running.finish(done.input_id, done.ended_at, result) {
+            if let Some(run) = finished.result.exec {
+                self.log_writer.push_exec(run)?;
+            }
+            for output in finished.result.outputs {
+                self.log_writer.push_output(
+                    output
+                        .into_output(&finished.channel, Some(finished.input_id))
+                        .timestamp(finished.ended_at),
+                )?;
             }
         }
         Ok(())
@@ -193,6 +314,22 @@ impl Proxy {
 
 impl Drop for Proxy {
     fn drop(&mut self) {
+        while !self.running.is_empty() {
+            let Ok(row) = self.output_rx.recv() else {
+                break;
+            };
+            if let LogRow::Job(JobDone {
+                input_id,
+                ended_at,
+                result: Err(_),
+            }) = row
+            {
+                self.running
+                    .finish(input_id, ended_at, JobResult::default());
+            } else {
+                let _ = self.log_row(row);
+            }
+        }
         self.hooks.teardown();
         let _ = self.drain_outputs();
     }
@@ -350,7 +487,10 @@ impl ProxyBuilder {
         Ok(Proxy {
             log_writer,
             channels,
+            output_tx,
             output_rx,
+            running: Running::default(),
+            failure: None,
             realtime: self.realtime,
             on_wait: self.on_wait,
             stop: self.stop,
@@ -370,6 +510,7 @@ fn drain(rx: &Receiver<LogRow>, log_writer: &dyn LogWriter) {
             LogRow::Output(output) => log_writer.push_output(output),
             LogRow::Metadata(metadata) => log_writer.push_metadata(metadata),
             LogRow::Exec(run) => log_writer.push_exec(run),
+            LogRow::Job(_) => Ok(()),
         };
     }
 }
@@ -511,6 +652,7 @@ mod tests {
             metadata: vec![],
             channel: Some("logger".into()),
             references: vec![],
+            triggered_by: None,
         }
     }
 

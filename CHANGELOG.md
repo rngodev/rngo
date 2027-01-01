@@ -4,6 +4,12 @@ Each release has a section named after its version. Changes that break existing 
 
 ## Unreleased
 
+### Added
+
+- **Running several inputs at once on an `exec` channel.** Set `concurrency` on its transport, e.g. `concurrency: 4`; it defaults to 1. The same seed still gives the same inputs. An input waits for any it references, and for the one that triggered it; otherwise they may overlap.
+- `Channel::concurrency` and `Channel::job` let a custom channel run several inputs at once. When using such a channel without the CLI, call `Proxy::wait_for_effects` with `Simulation::next_reads_outputs_of` before each step, so that references to outputs are repeatable. A custom generator that reads outputs from the log declares it with `GeneratorBuildVisitor::reads_outputs_of`.
+- `Input::triggered_by` is the input that triggered an effect triggered by another effect.
+
 ## 0.46.0 - 2026-12-30
 
 ### Changed

@@ -258,6 +258,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: i,
                 effect: "a".to_string(),
                 key: crate::EffectKey::parse("a"),
@@ -303,6 +304,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),
@@ -395,6 +397,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),

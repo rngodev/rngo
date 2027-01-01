@@ -497,8 +497,8 @@ impl Channel {
 #[non_exhaustive]
 pub struct Transport {
     /// The transport type. Built in: `stream` (one long-lived `command`, one line per input on its
-    /// stdin), `exec` (runs each input as a shell command), `stdout` (prints each input) and
-    /// `batch` (appends inputs to a file in the run directory and runs `command` on each full
+    /// stdin), `exec` (runs each input as a shell command, up to `concurrency` at once, 1 by
+    /// default), `stdout` (prints each input) and `batch` (appends inputs to a file in the run directory and runs `command` on each full
     /// file, with the file's path in `RNGO_BATCH_FILE` and its contents on stdin; `size` caps the
     /// inputs per batch, 10000 by default, and a partial batch is sent before the run switches to
     /// another channel or waits in `--realtime`; `split: effect` writes

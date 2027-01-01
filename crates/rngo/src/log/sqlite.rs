@@ -782,6 +782,7 @@ fn query_last(connection: &Connection) -> Result<Option<Arc<Input>>, LogError> {
     Ok(Some(Arc::new(Input {
         channel: None,
         references: vec![],
+        triggered_by: None,
         id: id as u64,
         effect,
         key,
@@ -817,6 +818,7 @@ fn query_next_for_effect(
     Ok(Some(Arc::new(Input {
         channel: None,
         references: vec![],
+        triggered_by: None,
         id: id as u64,
         effect: key.to_string(),
         key: effect.key.clone(),
@@ -846,6 +848,7 @@ fn query_by_id(
     Ok(Input {
         channel: None,
         references: vec![],
+        triggered_by: None,
         id,
         effect: key.to_string(),
         key: effect.key.clone(),
@@ -1221,6 +1224,7 @@ mod tests {
         log.push_input(Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 1,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -1248,6 +1252,7 @@ mod tests {
         log.push_input(Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 1,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -1397,6 +1402,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: (i + 1) as u64,
                 effect: "ping".to_string(),
                 key: crate::EffectKey::parse("ping"),
@@ -1430,6 +1436,7 @@ mod tests {
         log.push_input(Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 1,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -1446,6 +1453,7 @@ mod tests {
         log.push_input(Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 2,
             effect: "ping".to_string(),
             key: crate::EffectKey::parse("ping"),
@@ -1468,6 +1476,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),
@@ -1501,6 +1510,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: i,
                 effect: "a".to_string(),
                 key: crate::EffectKey::parse("a"),
@@ -1547,6 +1557,7 @@ mod tests {
             log.push_input(Input {
                 channel: None,
                 references: vec![],
+                triggered_by: None,
                 id: i,
                 effect: effect.to_string(),
                 key: crate::EffectKey::parse(effect),

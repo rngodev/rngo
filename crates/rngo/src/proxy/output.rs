@@ -1,4 +1,5 @@
 use crate::effect::generator::GeneratorMetadata;
+use crate::proxy::running::JobDone;
 use crate::{ExecRun, Metadata};
 use jiff::Timestamp;
 use serde::Serialize;
@@ -87,6 +88,7 @@ pub(crate) enum LogRow {
     Output(Output),
     Metadata(Metadata),
     Exec(ExecRun),
+    Job(JobDone),
 }
 
 /// Lets a channel report outputs outside of `send` (e.g. from a reader thread), each
