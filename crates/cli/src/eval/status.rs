@@ -255,6 +255,7 @@ fn field(label: &str, width: usize, value: &str) -> String {
 /// What an eval is about to run with.
 pub struct Header {
     pub seed: u64,
+    pub now: Timestamp,
     /// The earliest start of any effect, if there are effects.
     pub start: Option<Timestamp>,
     /// The latest end of any effect, if they all have one.
@@ -271,6 +272,7 @@ impl Header {
         let width = "scenarios".len();
         let mut lines = vec![STREAM.style("rngo eval").bold().to_string()];
         lines.push(field("seed", width, &self.seed.to_string()));
+        lines.push(field("now", width, &format!("{:.3}", self.now)));
         if let Some(start) = self.start {
             let end = self
                 .end
@@ -659,6 +661,7 @@ mod tests {
     fn the_header_shows_only_what_applies() {
         let mut header = Header {
             seed: 7,
+            now: at("2024-01-01T12:00:00.25Z"),
             start: Some(at("2024-01-01T00:00:00Z")),
             end: Some(at("2024-01-02T03:04:05Z")),
             scenarios: vec!["small".into(), "ci".into()],
@@ -668,6 +671,7 @@ mod tests {
             [
                 "rngo eval",
                 "  seed       7",
+                "  now        2024-01-01T12:00:00.250Z",
                 "  start      2024-01-01 00:00:00 UTC",
                 "  end        2024-01-02 03:04:05 UTC",
                 "  scenarios  small, ci",
@@ -676,7 +680,7 @@ mod tests {
         header.end = None;
         header.scenarios.clear();
         assert_eq!(
-            plain(header.lines())[2..],
+            plain(header.lines())[3..],
             ["  start      2024-01-01 00:00:00 UTC", "  end        none",]
         );
     }

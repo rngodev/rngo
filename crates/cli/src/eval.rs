@@ -2,9 +2,11 @@ mod results;
 mod status;
 mod text;
 
+use crate::audit;
 use jiff::Timestamp;
 pub use results::{Outcome, Status};
 use results::{Report, Signals, audit_lines};
+use rngo::build::Moment;
 use rngo::{
     AuditBuilder, Dialect, LogWriter, Metadata, ProxyBuilder, Simulation, SqliteLog, Step,
     StopHandle, spec,
@@ -28,10 +30,15 @@ pub struct EvalOptions {
     pub stdout: bool,
     /// Only check that the simulation builds.
     pub dry_run: bool,
+    /// An earlier eval whose `now`, seed and scenarios to use where these options give none, named as
+    /// in [`audit::export`].
+    pub like: Option<PathBuf>,
     /// Cap on the number of inputs produced.
     pub limit: Option<u64>,
     /// Names of the scenarios to apply to the spec, in order.
     pub scenarios: Vec<String>,
+    /// The time expressions see as `now`, to the millisecond, instead of when the eval starts.
+    pub now: Option<Timestamp>,
     /// Seed to use instead of the one in the spec or its scenarios.
     pub seed: Option<Seed>,
     /// Wait for each input's timestamp before sending it instead of sending right away.
@@ -68,6 +75,17 @@ impl FromStr for Seed {
         text.parse()
             .map(Seed::Fixed)
             .map_err(|_| format!("expected a whole number up to {} or `random`", u64::MAX))
+    }
+}
+
+/// Parses a `now` given for one eval: a date, or a date and time.
+pub fn parse_now(text: &str) -> Result<Timestamp, String> {
+    match Moment::parser().parse("now", text) {
+        Ok(Moment::Absolute(now)) => Ok(now),
+        _ => Err(
+            "expected a date such as `2024-01-31`, or a date and time such as `2024-01-31T10:00:00Z`"
+                .into(),
+        ),
     }
 }
 
@@ -119,13 +137,17 @@ pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>,
     let EvalOptions {
         stdout,
         dry_run,
+        like,
         limit,
-        scenarios,
+        mut scenarios,
+        now,
         seed,
         realtime,
         stop,
     } = options;
-    let seed = seed.map(Seed::resolve);
+    let given_now = now.is_some();
+    let mut now = now.unwrap_or_else(Timestamp::now).as_millisecond();
+    let mut seed = seed.map(Seed::resolve);
 
     let Source {
         value,
@@ -133,6 +155,29 @@ pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>,
         base,
     } = resolve_source(path)?;
     let spec = spec::from_value(value.clone())?;
+
+    if let Some(like) = like {
+        let earlier = audit::conditions(&base, &like)?;
+        if !given_now {
+            now = earlier.now;
+        }
+        seed = seed.or(Some(earlier.seed));
+        if scenarios.is_empty() {
+            if let Some(name) = earlier
+                .scenarios
+                .iter()
+                .find(|name| !spec.scenarios.contains_key(*name))
+            {
+                return Err(format!(
+                    "can't repeat {}: it applied scenario `{name}`, which the spec no longer has",
+                    like.display()
+                )
+                .into());
+            }
+            scenarios = earlier.scenarios;
+        }
+    }
+    let now = Timestamp::from_millisecond(now)?;
 
     let _ = dotenvy::from_path(base.join(".env"));
 
@@ -167,7 +212,8 @@ pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>,
 
     let simulation_builder = dialect
         .parse_simulation(patched)
-        .map_err(|e| in_scenario(e.into()))?;
+        .map_err(|e| in_scenario(e.into()))?
+        .now(now);
 
     let proxy_builder = dialect
         .parse_proxy(effective)
@@ -181,6 +227,7 @@ pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>,
     let print_header = |simulation: &Simulation| {
         Header {
             seed,
+            now,
             start: simulation.start(),
             end: simulation.end(),
             scenarios: scenarios.clone(),
@@ -202,6 +249,7 @@ pub fn run(path: Option<&Path>, options: EvalOptions) -> Result<Option<Outcome>,
     let sqlite_log = Arc::new(SqliteLog::in_dir(&eval_dir)?);
     sqlite_log.push_metadata(Metadata::new("run").data(serde_json::json!({
         "seed": seed,
+        "now": now.as_millisecond(),
         "scenarios": scenarios,
         "started_at": Timestamp::now().as_millisecond(),
     })))?;

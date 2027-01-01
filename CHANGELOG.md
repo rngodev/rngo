@@ -6,9 +6,14 @@ Each release has a section named after its version. Changes that break existing 
 
 ### Added
 
+- **Repeating an eval.** `rngo eval --like last` runs the current spec with an earlier eval's `now`, seed and scenarios, so it sends the same inputs. `rngo eval --now 2026-12-30T22:26:07Z` sets only `now`. Every eval prints its `now` and records it in the log, and `rngo audit export` includes it.
 - **Running several inputs at once on an `exec` channel.** Set `concurrency` on its transport, e.g. `concurrency: 4`; it defaults to 1. The same seed still gives the same inputs. An input waits for any it references, and for the one that triggered it; otherwise they may overlap.
 - `Channel::concurrency` and `Channel::job` let a custom channel run several inputs at once. When using such a channel without the CLI, call `Proxy::wait_for_effects` with `Simulation::next_reads_outputs_of` before each step, so that references to outputs are repeatable. A custom generator that reads outputs from the log declares it with `GeneratorBuildVisitor::reads_outputs_of`.
 - `Input::triggered_by` is the input that triggered an effect triggered by another effect.
+
+### Fixed
+
+- `SimulationBuilder::now` applies to a parsed spec's own `start` and `end`. An expression that does more than add to or subtract from `now`, such as rounding it, used the current time instead.
 
 ## 0.46.0 - 2026-12-30
 

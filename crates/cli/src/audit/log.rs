@@ -2,8 +2,9 @@
 //! the [log reference](https://rngo.dev/docs/reference/log).
 
 use super::{
-    Capped, ERROR_LIMIT, EXPORT_VERSION, Effect, ErrorOutput, Eval, Export, FAILURE_LIMIT,
-    FailedHook, FailedInput, Failures, HookType, OutputCount, Signal, SignalStatus, Status, cut,
+    Capped, Conditions, ERROR_LIMIT, EXPORT_VERSION, Effect, ErrorOutput, Eval, Export,
+    FAILURE_LIMIT, FailedHook, FailedInput, Failures, HookType, OutputCount, Signal, SignalStatus,
+    Status, cut,
 };
 use jiff::Timestamp;
 use rngo::SqliteLog;
@@ -28,8 +29,9 @@ const FROM_HOOK: &str = "EXISTS (
     SELECT 1 FROM json_each(view_outputs.metadata) entry WHERE entry.value ->> 'type' = 'hook'
 )";
 
-pub(super) fn read(path: &Path) -> Result<Export, Box<dyn Error>> {
-    let mut connection = open(path)?;
+/// Opens the log at `path`, refusing one of another version.
+fn open_current(path: &Path) -> Result<Connection, Box<dyn Error>> {
+    let connection = open(path)?;
     let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version != SqliteLog::VERSION {
         return Err(format!(
@@ -38,6 +40,29 @@ pub(super) fn read(path: &Path) -> Result<Export, Box<dyn Error>> {
         )
         .into());
     }
+    Ok(connection)
+}
+
+pub(super) fn conditions(path: &Path) -> Result<Conditions, Box<dyn Error>> {
+    let run = last_metadata(&open_current(path)?, "run")?;
+    let (Some(now), Some(seed), Some(scenarios)) = (
+        run["now"].as_i64(),
+        run["seed"].as_u64(),
+        run["scenarios"].as_array(),
+    ) else {
+        return Err(
+            "the log doesn't say what the eval's `now` was; it ran with rngo 0.46 or older".into(),
+        );
+    };
+    Ok(Conditions {
+        now,
+        seed,
+        scenarios: scenarios.iter().filter_map(text).collect(),
+    })
+}
+
+pub(super) fn read(path: &Path) -> Result<Export, Box<dyn Error>> {
+    let mut connection = open_current(path)?;
 
     // One transaction, so a log that's still being written is read as of one moment.
     let log = connection.transaction()?;
@@ -140,6 +165,7 @@ fn eval(log: &Connection, path: &Path) -> Result<Eval, Box<dyn Error>> {
         },
         error: text(&outcome["error"]),
         seed: run["seed"].as_u64(),
+        now: time(&run["now"]),
         scenarios: run["scenarios"]
             .as_array()
             .map(|names| names.iter().filter_map(text).collect()),
