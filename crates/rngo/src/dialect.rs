@@ -116,18 +116,14 @@ impl Dialect {
 
         if let Some(start) = &spec.start {
             match simulation_moment_parser.parse("start", start) {
-                Ok(timestamp) => {
-                    simulation_builder = simulation_builder.start(timestamp);
-                }
+                Ok(_) => simulation_builder = simulation_builder.start(start.as_str()),
                 Err(e) => errors.extend(e),
             };
         };
 
         if let Some(end) = &spec.end {
             match simulation_moment_parser.parse("end", end) {
-                Ok(timestamp) => {
-                    simulation_builder = simulation_builder.end(timestamp);
-                }
+                Ok(_) => simulation_builder = simulation_builder.end(end.as_str()),
                 Err(e) => errors.extend(e),
             };
         };

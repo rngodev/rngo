@@ -84,6 +84,13 @@
           "description": "The name of its directory.",
           "type": "string"
         },
+        "now": {
+          "description": "What `now` meant in its spec, in RFC 3339 format. Null if its log doesn't say.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "scenarios": {
           "description": "The scenarios applied, in order. Null if its log doesn't say.",
           "items": {
@@ -119,6 +126,7 @@
         "status",
         "error",
         "seed",
+        "now",
         "scenarios",
         "started_at",
         "ended_at"

@@ -138,6 +138,9 @@ fn properties(eval: &Eval) -> String {
     if let Some(seed) = eval.seed {
         properties.push(("seed", seed.to_string()));
     }
+    if let Some(now) = &eval.now {
+        properties.push(("now", now.clone()));
+    }
     if let Some(scenarios) = eval.scenarios.as_ref().filter(|names| !names.is_empty()) {
         properties.push(("scenarios", scenarios.join(", ")));
     }
@@ -230,6 +233,7 @@ mod tests {
                 status,
                 error: None,
                 seed: Some(7),
+                now: Some("2024-01-01T12:00:00Z".into()),
                 scenarios: Some(vec!["small".into(), "ci".into()]),
                 started_at: Some("2024-01-01T00:00:00Z".into()),
                 ended_at: Some("2024-01-01T00:00:01.25Z".into()),
@@ -329,6 +333,7 @@ mod tests {
     <properties>
       <property name="eval" value="made"/>
       <property name="seed" value="7"/>
+      <property name="now" value="2024-01-01T12:00:00Z"/>
       <property name="scenarios" value="small, ci"/>
     </properties>
     <testcase classname="rngo.eval" name="eval" time="1.250"/>

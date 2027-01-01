@@ -59,6 +59,8 @@ pub struct Eval {
     pub error: Option<String>,
     /// The seed it used. Null if its log doesn't say.
     pub seed: Option<u64>,
+    /// What `now` meant in its spec, in RFC 3339 format. Null if its log doesn't say.
+    pub now: Option<String>,
     /// The scenarios applied, in order. Null if its log doesn't say.
     pub scenarios: Option<Vec<String>>,
     /// When it started, in RFC 3339 format. Null if its log doesn't say.
@@ -220,6 +222,20 @@ pub fn export(project: &Path, eval: &Path, format: Format) -> Result<String, Box
         Format::Markdown => markdown::render(&export),
         Format::Junit => junit::render(&export),
     })
+}
+
+/// What an eval ran with, besides its spec.
+pub(crate) struct Conditions {
+    /// In milliseconds since the Unix epoch.
+    pub now: i64,
+    pub seed: u64,
+    pub scenarios: Vec<String>,
+}
+
+/// What `eval`, named as in [`export`], ran with, or an error if its log doesn't say.
+pub(crate) fn conditions(project: &Path, eval: &Path) -> Result<Conditions, Box<dyn Error>> {
+    let log = find_log(project, eval)?;
+    log::conditions(&log).map_err(|e| format!("{}: {e}", log.display()).into())
 }
 
 /// The log of the eval that `eval` names. An ID wins over a path of the same name.

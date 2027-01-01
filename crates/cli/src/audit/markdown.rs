@@ -24,6 +24,9 @@ pub(super) fn render(export: &Export) -> String {
     if let Some(seed) = eval.seed {
         facts.push(format!("- Seed: {seed}"));
     }
+    if let Some(now) = &eval.now {
+        facts.push(format!("- Now: {now}"));
+    }
     if let Some(scenarios) = eval.scenarios.as_ref().filter(|names| !names.is_empty()) {
         facts.push(format!("- Scenarios: {}", escape(&scenarios.join(", "))));
     }

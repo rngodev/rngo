@@ -39,12 +39,18 @@ enum Commands {
         /// Check that the simulation can be built without generating or persisting anything
         #[arg(long)]
         dry_run: bool,
+        /// Repeat an earlier eval's `now`, seed and scenarios: `last`, its ID, or the path of its directory or `log.sqlite`
+        #[arg(long, value_name = "EVAL")]
+        like: Option<std::path::PathBuf>,
         /// Cap the number of inputs an eval produces
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         limit: Option<u64>,
         /// Apply the changes the named scenario makes to the spec. Repeat to apply several in order: the last one wins
         #[arg(long = "scenario", value_name = "SCENARIO")]
         scenarios: Vec<String>,
+        /// Use this time as `now` in the spec instead of when the eval starts, e.g. `2024-01-31T10:00:00Z`
+        #[arg(long, value_name = "TIME", value_parser = eval::parse_now)]
+        now: Option<jiff::Timestamp>,
         /// Use this seed instead of the spec's: a whole number, or `random` to pick a new one
         #[arg(long)]
         seed: Option<eval::Seed>,
@@ -125,8 +131,10 @@ fn main() {
         Commands::Eval {
             stdout,
             dry_run,
+            like,
             limit,
             scenarios,
+            now,
             seed,
             realtime,
             path,
@@ -135,8 +143,10 @@ fn main() {
             eval::EvalOptions {
                 stdout,
                 dry_run,
+                like,
                 limit,
                 scenarios,
+                now,
                 seed,
                 realtime,
                 stop: stop_on_interrupt(),

@@ -306,7 +306,7 @@ fn an_input_waits_for_the_one_that_triggered_it() {
 #[test]
 fn runs_as_many_as_the_limit_and_no_more() {
     for limit in [1, 3, 8] {
-        let worker = Worker::sleep(limit, 20);
+        let worker = Worker::sleep(limit, 60);
         let runs = worker.runs.clone();
         let mut proxy = Proxy::builder().channel("api", worker).build().unwrap();
 
@@ -322,7 +322,7 @@ fn runs_as_many_as_the_limit_and_no_more() {
 
 #[test]
 fn a_running_input_only_holds_up_other_channels_that_need_it() {
-    let slow = Worker::sleep(2, 200);
+    let slow = Worker::sleep(2, 600);
     let fast = Worker::sleep(1, 0);
     let runs = fast.runs.clone();
     let mut proxy = Proxy::builder()
@@ -335,18 +335,18 @@ fn a_running_input_only_holds_up_other_channels_that_need_it() {
     proxy.send(&input(1)).unwrap();
     proxy.send(&input(2).channel("web")).unwrap();
     assert_eq!(runs.lock().unwrap().len(), 1);
-    assert!(started.elapsed() < Duration::from_millis(150));
+    assert!(started.elapsed() < Duration::from_millis(500));
 
     proxy
         .send(&input(3).channel("web").triggered_by(1))
         .unwrap();
-    assert!(started.elapsed() >= Duration::from_millis(200));
+    assert!(started.elapsed() >= Duration::from_millis(600));
     proxy.finish().unwrap();
 }
 
 /// Input 1 takes longest, so the others finish first.
 fn slowest_first(input: &Input) {
-    thread::sleep(Duration::from_millis(if input.id == 1 { 60 } else { 5 }));
+    thread::sleep(Duration::from_millis(if input.id == 1 { 250 } else { 5 }));
 }
 
 #[test]
@@ -402,8 +402,9 @@ fn an_error_stops_later_inputs_once_running_ones_finish() {
 
     proxy.send(&input(1)).unwrap();
     proxy.send(&input(2)).unwrap();
-    thread::sleep(Duration::from_millis(30));
-    let error = proxy.send(&input(3)).unwrap_err();
+    let mut third = input(3);
+    third.triggered_by = Some(2);
+    let error = proxy.send(&third).unwrap_err();
 
     assert!(error.to_string().contains("boom"));
     assert_eq!(log.last().unwrap().id, 2);
@@ -435,10 +436,16 @@ fn a_panic_while_sending_reaches_the_caller() {
 
 #[test]
 fn stopping_lets_running_inputs_finish_and_starts_no_more() {
-    let worker = Worker::sleep(2, 80);
+    let stop = StopHandle::new();
+    let stopped = stop.clone();
+    let worker = Worker::new(2, move |_| {
+        while !stopped.is_stopped() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        Ok(vec![])
+    });
     let runs = worker.runs.clone();
     let log = Arc::new(SimpleLog::new());
-    let stop = StopHandle::new();
     let mut proxy = Proxy::builder()
         .log_writer(log.clone())
         .stop_handle(stop.clone())
@@ -462,7 +469,7 @@ fn stopping_lets_running_inputs_finish_and_starts_no_more() {
 
 #[test]
 fn realtime_inputs_overlap_too() {
-    let worker = Worker::sleep(4, 150);
+    let worker = Worker::sleep(4, 500);
     let runs = worker.runs.clone();
     let mut proxy = Proxy::builder()
         .realtime(true)

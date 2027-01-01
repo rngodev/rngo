@@ -2,12 +2,12 @@
 #![cfg_attr(windows, allow(dead_code))]
 
 use jiff::Timestamp;
-use rngo::StopHandle;
-use rngo_cli::eval::{EvalOptions, Seed, eval};
+use rngo::{LogWriter, Metadata, SqliteLog, StopHandle};
+use rngo_cli::eval::{EvalOptions, Seed, eval, parse_now};
 use rngo_cli::report::format_error;
 use serde_json::json;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 /// A shell command appending its stdin to `path`.
@@ -1836,6 +1836,8 @@ fn logged_runs(base: &Path) -> Vec<serde_json::Value> {
         let started_at = run.as_object_mut().unwrap().remove("started_at").unwrap();
         let age = Timestamp::now().as_millisecond() - started_at.as_i64().unwrap();
         assert!((0..60_000).contains(&age), "{age}");
+        let now = run.as_object_mut().unwrap().remove("now").unwrap();
+        assert!(now.is_i64(), "{now}");
     }
     runs
 }
@@ -3154,13 +3156,14 @@ fn piped_output_has_a_plain_line_per_hook_change_and_results_on_stdout() {
         }),
     );
 
-    let (code, stdout, stderr) = run_binary(base, &[]);
+    let (code, stdout, stderr) = run_binary(base, &["--now", "2024-02-01"]);
 
     assert_eq!(code, 0, "{stderr}");
     assert_eq!(
         without_durations(&stderr),
         "rngo eval
   seed       1
+  now        2024-02-01T00:00:00.000Z
   start      2024-01-01 00:00:00 UTC
   end        2024-01-02 00:00:00 UTC
 
@@ -3304,11 +3307,210 @@ fn a_dry_run_prints_only_the_header() {
     let base = tmp.path();
     write_setup_fixture(base, json!({}));
 
-    let (code, stdout, stderr) = run_binary(base, &["--dry-run"]);
+    let (code, stdout, stderr) = run_binary(base, &["--dry-run", "--now", "2024-02-01"]);
 
     assert_eq!((code, stdout.as_str()), (0, ""));
     assert_eq!(
         stderr,
-        "rngo eval\n  seed       1\n  start      2024-01-01 00:00:00 UTC\n  end        2024-01-02 00:00:00 UTC\n"
+        "rngo eval\n  seed       1\n  now        2024-02-01T00:00:00.000Z\n  start      2024-01-01 00:00:00 UTC\n  end        2024-01-02 00:00:00 UTC\n"
     );
+}
+
+/// A spec whose inputs all depend on `now`, and whose `small` scenario lowers the limit.
+fn write_now_fixture(base: &Path) {
+    write_random_fixture(
+        base,
+        json!({
+            "start": "now - days(10)",
+            "end": "now",
+            "scenarios": { "small": {
+                "type": "merge",
+                "value": { "effects": { "roll": { "limit": 3 } } }
+            } }
+        }),
+    );
+}
+
+/// The last eval's ID, `now` and inputs' timestamps and data.
+fn last_eval(base: &Path) -> (String, i64, Vec<(i64, String)>) {
+    let dir = fs::canonicalize(base.join(".rngo/evals/last")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("log.sqlite")).unwrap();
+    let mut statement = connection
+        .prepare("SELECT timestamp, data FROM inputs ORDER BY id")
+        .unwrap();
+    let inputs = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    (
+        dir.file_name().unwrap().to_string_lossy().into_owned(),
+        metadata_rows(base, "run")[0]["now"].as_i64().unwrap(),
+        inputs,
+    )
+}
+
+#[test]
+fn a_given_now_moves_every_relative_bound() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_now_fixture(base);
+    let now = parse_now("2024-02-01T10:00:00.1239Z").unwrap();
+
+    eval(
+        Some(base),
+        EvalOptions {
+            now: Some(now),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let (_, logged, inputs) = last_eval(base);
+    assert_eq!(logged, now.as_millisecond());
+    assert!(!inputs.is_empty());
+    let start = logged - 10 * 86_400_000;
+    assert!(inputs.iter().all(|(at, _)| (start..=logged).contains(at)));
+}
+
+#[test]
+fn an_expression_that_rounds_now_uses_the_given_one() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_random_fixture(
+        base,
+        json!({ "start": "now - hours(now.getHours())", "end": "now + days(5)" }),
+    );
+    let first = |now: &str| {
+        eval(
+            Some(base),
+            EvalOptions {
+                now: Some(parse_now(now).unwrap()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        last_eval(base).2[0].0
+    };
+
+    assert_eq!(first("2024-02-01T03:00:00Z"), first("2024-02-01T21:00:00Z"));
+}
+
+#[test]
+fn an_eval_like_an_earlier_one_repeats_its_inputs() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_now_fixture(base);
+    let run = |options: EvalOptions| {
+        eval(Some(base), options).unwrap();
+        last_eval(base)
+    };
+    let like = |id: &str| Some(PathBuf::from(id));
+
+    let (id, now, inputs) = run(EvalOptions {
+        seed: Some(Seed::Random),
+        scenarios: vec!["small".into()],
+        ..Default::default()
+    });
+    assert_eq!(inputs.len(), 3);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let (other, other_now, other_inputs) = run(EvalOptions::default());
+    assert_ne!((other_now, &other_inputs), (now, &inputs));
+
+    let repeated = run(EvalOptions {
+        like: like(&id),
+        ..Default::default()
+    });
+    assert_eq!((repeated.1, &repeated.2), (now, &inputs));
+    let repeated = run(EvalOptions {
+        like: like("last"),
+        ..Default::default()
+    });
+    assert_eq!((repeated.1, &repeated.2), (now, &inputs));
+    let log = base.join(".rngo/evals").join(&other).join("log.sqlite");
+    let repeated = run(EvalOptions {
+        like: Some(log),
+        ..Default::default()
+    });
+    assert_eq!((repeated.1, repeated.2), (other_now, other_inputs));
+
+    let reseeded = run(EvalOptions {
+        like: like(&id),
+        seed: Some(Seed::Fixed(0)),
+        ..Default::default()
+    });
+    assert_eq!((reseeded.1, reseeded.2.len()), (now, 3));
+    assert_ne!(reseeded.2, inputs);
+    let moved = run(EvalOptions {
+        like: like(&id),
+        now: Some(Timestamp::UNIX_EPOCH),
+        ..Default::default()
+    });
+    assert_eq!((moved.1, moved.2.len()), (0, 3));
+}
+
+#[test]
+fn an_eval_that_cant_be_repeated_is_an_error_before_anything_runs() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    write_now_fixture(base);
+    let error = |like: &Path| {
+        eval(
+            Some(base),
+            EvalOptions {
+                like: Some(like.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    let last = Path::new("last");
+
+    let message = error(last);
+    assert!(message.contains("no evals found"), "{message}");
+    assert!(!base.join(".rngo/evals").exists());
+
+    eval(
+        Some(base),
+        EvalOptions {
+            scenarios: vec!["small".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    write_random_fixture(base, json!({}));
+    let message = error(last);
+    assert!(
+        message.contains("`small`, which the spec no longer has"),
+        "{message}"
+    );
+
+    let old = TempDir::new().unwrap();
+    let log = SqliteLog::in_dir(old.path()).unwrap();
+    log.push_metadata(Metadata::new("run").data(json!({ "seed": 1, "scenarios": [] })))
+        .unwrap();
+    log.commit().unwrap();
+    let message = error(old.path());
+    assert!(message.contains("rngo 0.46 or older"), "{message}");
+}
+
+#[test]
+fn now_is_a_date_or_time_but_not_an_expression() {
+    let parsed = |text| parse_now(text).map(|now| now.to_string());
+    assert_eq!(parsed("2024-01-31").unwrap(), "2024-01-31T00:00:00Z");
+    assert_eq!(
+        parsed("2024-01-31T10:00:00+02:00").unwrap(),
+        "2024-01-31T08:00:00Z"
+    );
+    for text in [
+        "now",
+        "now - days(1)",
+        "days(1)",
+        "1704067200",
+        "2024-13-01",
+        "",
+    ] {
+        assert!(parsed(text).is_err(), "{text}");
+    }
 }

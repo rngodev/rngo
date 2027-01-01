@@ -255,6 +255,7 @@ fn a_log_that_says_nothing_about_its_run_is_unknown() {
             "status": "unknown",
             "error": null,
             "seed": null,
+            "now": null,
             "scenarios": null,
             "started_at": null,
             "ended_at": null
