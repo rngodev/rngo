@@ -255,11 +255,11 @@ impl Batch {
                 );
         }
         let started_at = Timestamp::now();
-        let mut child = command
+        command
             .stdin(stdin)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let mut child = super::spawn(&mut command)
             .map_err(|source| ChannelError::spawn(self.channel_key.clone(), source))?;
 
         let tail = StderrTail::default();
@@ -959,7 +959,7 @@ mod tests {
                     row["effect"] = json!(metadata.effect);
                     rows.push(row);
                 }
-                LogRow::Exec(run) => panic!("unexpected {run:?}"),
+                row @ (LogRow::Exec(_) | LogRow::Job(_)) => panic!("unexpected {row:?}"),
             }
         }
         (outputs, rows)

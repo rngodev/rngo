@@ -23,7 +23,8 @@ use multi_try::MultiTry;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spread::Spread;
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
 use trigger::{Trigger, TriggerConfig};
 
 pub use effect_key::EffectKey;
@@ -45,6 +46,8 @@ pub(crate) struct Effect {
     pub(crate) start: Timestamp,
     pub(crate) end: Option<Timestamp>,
     pub(crate) channel: Option<String>,
+    /// The effects whose outputs its generator may read.
+    pub(crate) reads_outputs_of: Vec<String>,
 }
 
 impl Effect {
@@ -120,6 +123,7 @@ impl Iterator for Effect {
                 metadata: result.metadata,
                 channel: self.channel.clone(),
                 references: result.references,
+                triggered_by: trigger_event.input().map(|input| input.id),
             })))
         } else {
             Some(Ok(Step::Skipped(SkippedInput {
@@ -177,6 +181,10 @@ pub struct Input {
     /// `input_references` table, so they are never serialized, and inputs read back from it have none.
     #[serde(skip)]
     pub references: Vec<InputReference>,
+    /// The input that fired its effect's trigger, for an effect triggered by another effect. Like
+    /// `references`, it is never serialized, and inputs read back from a log have none.
+    #[serde(skip)]
+    pub triggered_by: Option<u64>,
 }
 
 impl Input {
@@ -192,6 +200,7 @@ impl Input {
             metadata: vec![],
             channel: None,
             references: vec![],
+            triggered_by: None,
         }
     }
 
@@ -203,6 +212,12 @@ impl Input {
     /// The earlier inputs its generator sampled.
     pub fn references(mut self, references: Vec<InputReference>) -> Self {
         self.references = references;
+        self
+    }
+
+    /// The input that fired its effect's trigger.
+    pub fn triggered_by(mut self, input_id: u64) -> Self {
+        self.triggered_by = Some(input_id);
         self
     }
 
@@ -417,6 +432,7 @@ impl EffectBuilder {
 
         let origin = start;
 
+        let output_effects = Arc::new(Mutex::new(BTreeSet::new()));
         let generator_result = if let Some(generator_builder) = self.generator_builder {
             let visitor = GeneratorBuildVisitor {
                 log_reader: log_reader.clone(),
@@ -424,6 +440,7 @@ impl EffectBuilder {
                 effect_key: self.key.clone(),
                 path: vec![],
                 spec_path: vec!["effects".into(), self.key.clone(), "generator".into()],
+                output_effects: output_effects.clone(),
             };
 
             generator_builder.build(visitor)
@@ -468,6 +485,12 @@ impl EffectBuilder {
                 start,
                 end,
                 channel: self.channel.or_else(|| prototype.channel.clone()),
+                reads_outputs_of: output_effects
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .cloned()
+                    .collect(),
             }),
             Ok(_) => Err(errors.into()),
             Err(e) => {

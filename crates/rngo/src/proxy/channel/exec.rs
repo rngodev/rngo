@@ -1,7 +1,8 @@
 use crate::effect::Input;
 use crate::error::{BuildErrors, ParseErrors};
 use crate::proxy::channel::{
-    Channel, ChannelBuildContext, ChannelBuilder, ChannelParseContext, ChannelParser, SendContext,
+    Channel, ChannelBuildContext, ChannelBuilder, ChannelParseContext, ChannelParser, Job,
+    JobResult, SendContext,
 };
 use crate::proxy::format::{Format, FormatBuilder};
 use crate::proxy::output::{ChannelOutput, OutputSender};
@@ -17,6 +18,7 @@ pub(crate) struct Exec {
     channel_key: String,
     format: Option<Arc<dyn Format>>,
     outputs: OutputSender,
+    concurrency: usize,
 }
 
 impl Exec {
@@ -29,73 +31,118 @@ impl Exec {
     }
 }
 
+impl Exec {
+    /// The command `input` is sent as, or the error output to report instead.
+    fn command(&self, input: &Input, context: &SendContext) -> Result<String, ChannelOutput> {
+        match super::render(self.format.as_deref(), input, context)? {
+            Value::String(command) => Ok(command),
+            data => Err(ChannelOutput::new(
+                Level::Error,
+                format!("exec needs a string command, got: {data}"),
+            )),
+        }
+    }
+}
+
 impl Channel for Exec {
     fn send(
         &mut self,
         input: &Input,
         context: &SendContext,
     ) -> Result<Vec<ChannelOutput>, ChannelError> {
-        let data = match super::render(self.format.as_deref(), input, context) {
-            Ok(data) => data,
+        let command = match self.command(input, context) {
+            Ok(command) => command,
             Err(output) => return Ok(vec![output]),
         };
-
-        let Value::String(command) = data else {
-            return Ok(vec![ChannelOutput::new(
-                Level::Error,
-                format!("exec needs a string command, got: {data}"),
-            )]);
-        };
-
-        let started_at = Timestamp::now();
-        let output = super::shell(&command)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|source| ChannelError::spawn(self.channel_key.clone(), source))?;
-        let ended_at = Timestamp::now();
-        self.outputs.exec(ExecRun::new(
-            input.id,
-            started_at,
-            ended_at,
-            output.status.code(),
-        ));
-
-        let mut outputs = vec![];
-
-        for (bytes, level) in [
-            (&output.stdout, Level::Info),
-            (&output.stderr, Level::Error),
-        ] {
-            for line in BufReader::new(bytes.as_slice())
-                .lines()
-                .map_while(Result::ok)
-            {
-                if !line.is_empty() {
-                    outputs.push(ChannelOutput::new(level, line));
-                }
-            }
+        let JobResult { exec, outputs } = run(&self.channel_key, input.id, &command)?;
+        if let Some(exec) = exec {
+            self.outputs.exec(exec);
         }
-
-        if !output.status.success() {
-            outputs.push(ChannelOutput::new(
-                Level::Error,
-                format!("command exited with {}", output.status),
-            ));
-        }
-
         Ok(outputs)
+    }
+
+    fn concurrency(&self) -> usize {
+        self.concurrency
+    }
+
+    fn job(&mut self, input: &Input, context: &SendContext) -> Option<Job> {
+        let command = self.command(input, context);
+        let channel_key = self.channel_key.clone();
+        let input_id = input.id;
+        Some(Box::new(move || match command {
+            Ok(command) => run(&channel_key, input_id, &command),
+            Err(output) => Ok(JobResult::new(vec![output])),
+        }))
     }
 }
 
-#[derive(Default)]
+/// Runs `command` for input `input_id` and waits for it.
+fn run(channel_key: &str, input_id: u64, command: &str) -> Result<JobResult, ChannelError> {
+    let mut shell = super::shell(command);
+    shell
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let started_at = Timestamp::now();
+    let output = super::spawn(&mut shell)
+        .and_then(|child| child.wait_with_output())
+        .map_err(|source| ChannelError::spawn(channel_key, source))?;
+    let ended_at = Timestamp::now();
+
+    let mut outputs = vec![];
+    for (bytes, level) in [
+        (&output.stdout, Level::Info),
+        (&output.stderr, Level::Error),
+    ] {
+        for line in BufReader::new(bytes.as_slice())
+            .lines()
+            .map_while(Result::ok)
+        {
+            if !line.is_empty() {
+                outputs.push(ChannelOutput::new(level, line));
+            }
+        }
+    }
+
+    if !output.status.success() {
+        outputs.push(ChannelOutput::new(
+            Level::Error,
+            format!("command exited with {}", output.status),
+        ));
+    }
+
+    Ok(JobResult::new(outputs).exec(ExecRun::new(
+        input_id,
+        started_at,
+        ended_at,
+        output.status.code(),
+    )))
+}
+
 pub struct ExecBuilder {
     format: Option<Box<dyn FormatBuilder>>,
+    concurrency: usize,
+}
+
+impl Default for ExecBuilder {
+    fn default() -> Self {
+        ExecBuilder {
+            format: None,
+            concurrency: 1,
+        }
+    }
 }
 
 impl ExecBuilder {
     pub fn format(mut self, format: impl FormatBuilder + 'static) -> Self {
         self.format = Some(Box::new(format));
+        self
+    }
+
+    /// How many inputs' commands may run at once; defaults to 1, as does 0.
+    pub fn concurrency(mut self, concurrency: usize) -> Self {
+        self.concurrency = concurrency.max(1);
         self
     }
 }
@@ -110,6 +157,7 @@ impl ChannelBuilder for ExecBuilder {
             channel_key: channel_key.to_string(),
             format: super::build_format(self.format, &context)?,
             outputs: context.outputs(),
+            concurrency: self.concurrency,
         }))
     }
 
@@ -147,6 +195,21 @@ impl ChannelParser for ExecParser {
             builder = builder.format(format);
         }
 
+        if let Some(value) = channel.transport.fields.get("concurrency") {
+            match value
+                .as_u64()
+                .filter(|concurrency| *concurrency >= 1)
+                .and_then(|concurrency| usize::try_from(concurrency).ok())
+            {
+                Some(concurrency) => builder = builder.concurrency(concurrency),
+                None => {
+                    return Err(ParseError::invalid("must be a positive integer")
+                        .at(["transport", "concurrency"])
+                        .into());
+                }
+            }
+        }
+
         Ok(Box::new(builder))
     }
 }
@@ -162,6 +225,7 @@ mod tests {
         Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 1,
             effect: "ping".into(),
             key: crate::EffectKey::parse("ping"),
@@ -193,7 +257,7 @@ mod tests {
         rx.try_iter()
             .filter_map(|row| match row {
                 LogRow::Exec(run) => Some(run),
-                LogRow::Output(_) | LogRow::Metadata(_) => None,
+                LogRow::Output(_) | LogRow::Metadata(_) | LogRow::Job(_) => None,
             })
             .collect()
     }
@@ -246,5 +310,62 @@ mod tests {
         let runs = send(json!("sleep 0.2"));
         let ran = runs[0].ended_at.as_millisecond() - runs[0].started_at.as_millisecond();
         assert!(ran >= 200, "ran for {ran}ms");
+    }
+
+    /// Sends each command to a proxy's `exec` channel running `concurrency` at once.
+    #[cfg(unix)]
+    fn run_all(concurrency: usize, commands: &[String]) -> Arc<crate::SqliteLog> {
+        let dir = tempfile::TempDir::new().unwrap();
+        let log = Arc::new(crate::SqliteLog::in_dir(dir.path()).unwrap());
+        let mut proxy = crate::Proxy::builder()
+            .log_writer(log.clone())
+            .channel("api", Exec::builder().concurrency(concurrency))
+            .build()
+            .unwrap();
+        for (index, command) in commands.iter().enumerate() {
+            let input = Input::new(index as u64 + 1, "ping", Timestamp::now(), json!(command));
+            proxy.send(&input.channel("api")).unwrap();
+        }
+        proxy.finish().unwrap();
+        log
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn commands_running_at_once_keep_their_own_results() {
+        use crate::LogReader;
+
+        let commands: Vec<_> = (1..=40)
+            .map(|n| format!("sleep 0.0{}; echo {n}; exit {}", n % 7, n % 2))
+            .collect();
+        let log = run_all(8, &commands);
+
+        for n in 1..=40 {
+            let data: Vec<_> = log
+                .outputs_for_input(n)
+                .into_iter()
+                .map(|output| output.data)
+                .collect();
+            assert_eq!(data[0], n.to_string());
+            assert_eq!(data.len(), 1 + (n % 2) as usize);
+        }
+        let mismatched = "SELECT count(*) FROM execs WHERE exit_status IS NOT input_id % 2 OR ended_at < started_at";
+        assert_eq!(log.query("SELECT count(*) FROM execs").unwrap(), json!(40));
+        assert_eq!(log.query(mismatched).unwrap(), json!(0));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_command_isnt_held_open_by_others_started_with_it() {
+        use crate::LogReader;
+
+        let commands: Vec<_> = (0..40)
+            .map(|n| if n % 10 == 0 { "sleep 1" } else { "echo hi" }.to_string())
+            .collect();
+        let log = run_all(40, &commands);
+
+        let held =
+            "SELECT count(*) FROM execs WHERE input_id % 10 != 1 AND ended_at - started_at > 900";
+        assert_eq!(log.query(held).unwrap(), json!(0));
     }
 }

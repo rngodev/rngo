@@ -174,6 +174,9 @@ impl GeneratorBuilder for ReferenceBuilder {
         visitor: GeneratorBuildVisitor,
     ) -> Result<Box<dyn Generator>, BuildErrors> {
         if let Some(key) = self.effect {
+            if self.output.is_some() {
+                visitor.reads_outputs_of(&key);
+            }
             let unique_cursor = matches!(self.cursor, Cursor::Unique).then(|| visitor.path_id());
 
             Ok(Box::new(Reference {

@@ -288,6 +288,7 @@ mod tests {
         let input = Input {
             channel: None,
             references: vec![],
+            triggered_by: None,
             id: 1,
             effect: "ping".into(),
             key: crate::EffectKey::parse("ping"),

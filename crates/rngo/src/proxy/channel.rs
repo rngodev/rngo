@@ -15,13 +15,13 @@ pub use parser::{ChannelParseContext, ChannelParser};
 use crate::effect::Input;
 use crate::error::BuildErrors;
 use crate::proxy::format::{Format, FormatBuildContext, FormatBuilder, FormatContext};
-use crate::{ChannelError, Level};
+use crate::{ChannelError, ExecRun, Level};
 use serde_json::Value;
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::path::Path;
-use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -38,6 +38,16 @@ pub trait Channel: std::fmt::Debug + Send {
         input: &Input,
         context: &SendContext,
     ) -> Result<Vec<ChannelOutput>, ChannelError>;
+    /// How many of the channel's inputs may be running at once. Above 1, the proxy sends with
+    /// [`Channel::job`] instead of [`Channel::send`].
+    fn concurrency(&self) -> usize {
+        1
+    }
+    /// The work of sending `input`, which the proxy runs on a thread of its own, or `None` to send
+    /// it with [`Channel::send`] after all.
+    fn job(&mut self, _input: &Input, _context: &SendContext) -> Option<Job> {
+        None
+    }
     /// Delivers anything the channel holds back, such as a partial batch. The proxy calls it
     /// before sending to another channel and before a realtime wait, so inputs sent elsewhere can
     /// rely on this channel's earlier inputs having arrived.
@@ -48,6 +58,33 @@ pub trait Channel: std::fmt::Debug + Send {
     /// finishes; an error means some inputs never reached their destination.
     fn finish(&mut self) -> Result<(), ChannelError> {
         Ok(())
+    }
+}
+
+/// Sends one input; see [`Channel::job`].
+pub type Job = Box<dyn FnOnce() -> Result<JobResult, ChannelError> + Send>;
+
+/// What came of a [`Job`].
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct JobResult {
+    /// The run of the input's command, if it was sent as one.
+    pub exec: Option<ExecRun>,
+    /// The outputs to tie to the input.
+    pub outputs: Vec<ChannelOutput>,
+}
+
+impl JobResult {
+    pub fn new(outputs: Vec<ChannelOutput>) -> Self {
+        JobResult {
+            exec: None,
+            outputs,
+        }
+    }
+
+    pub fn exec(mut self, exec: ExecRun) -> Self {
+        self.exec = Some(exec);
+        self
     }
 }
 
@@ -207,6 +244,14 @@ pub(crate) fn shell(command: &str) -> Command {
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
         cmd
     }
+}
+
+/// Spawns `command`, one at a time across threads: macOS can't create a pipe that other children
+/// don't inherit in one step, so a child spawned meanwhile could hold this one's output open.
+pub(crate) fn spawn(command: &mut Command) -> io::Result<Child> {
+    static SPAWN: Mutex<()> = Mutex::new(());
+    let _guard = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
 }
 
 /// Quotes `arg` as one argument for the shell [`shell`] runs commands in: single-quoted for `sh`,

@@ -238,6 +238,89 @@ fn exec_channel_runs_string_data_without_a_format() {
     assert!(content.lines().count() > 0);
 }
 
+/// The inputs of the eval last run in `base`, and how many pairs of its commands overlapped.
+#[cfg(unix)]
+fn inputs_and_overlaps(base: &Path) -> (Vec<(String, String)>, i64) {
+    let log = rusqlite::Connection::open(base.join(".rngo/evals/last/log.sqlite")).unwrap();
+    let inputs = log
+        .prepare("SELECT effect, data FROM view_inputs ORDER BY id")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let overlaps = log
+        .query_row(
+            "SELECT count(*) FROM execs a JOIN execs b
+            ON a.input_id < b.input_id AND a.started_at < b.ended_at AND b.started_at < a.ended_at",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    (inputs, overlaps)
+}
+
+#[test]
+#[cfg(unix)]
+fn a_scenario_can_run_exec_commands_at_once_without_changing_the_inputs() {
+    let tmp = TempDir::new().unwrap();
+    let base = tmp.path();
+    fs::create_dir_all(base.join(".rngo")).unwrap();
+    write_yaml(
+        base.join(".rngo/spec.yml"),
+        &json!({
+            "seed": 1,
+            "start": "2024-01-01",
+            "end": "2024-01-02",
+            "channels": {
+                "api": {
+                    "transport": { "type": "exec" },
+                    "format": { "type": "template", "template": "sleep 0.0{{data.wait}}; echo {{data.user}}" }
+                }
+            },
+            "effects": {
+                "sign_in": {
+                    "channel": "api",
+                    "trigger": "hz(1, hour)",
+                    "generator": { "type": "object", "properties": {
+                        "user": { "type": "string", "pattern": "[a-z]{8}" },
+                        "wait": { "type": "number", "minimum": 1, "maximum": 5, "scale": 0 }
+                    } }
+                },
+                "visit": {
+                    "channel": "api",
+                    "trigger": "hz(2, hour)",
+                    "generator": { "type": "object", "properties": {
+                        "user": {
+                            "type": "function",
+                            "expression": "session.output",
+                            "variables": { "session": { "type": "reference", "effect": "sign_in", "output": {} } }
+                        },
+                        "wait": { "type": "constant", "value": 5 }
+                    } }
+                }
+            },
+            "scenarios": {
+                "busy": { "type": "merge", "value": { "channels": { "api": { "transport": { "concurrency": 8 } } } } }
+            }
+        }),
+    );
+
+    assert!(eval(Some(base), EvalOptions::default()).unwrap());
+    let (expected, overlaps) = inputs_and_overlaps(base);
+    assert!(expected.len() > 40);
+    assert_eq!(overlaps, 0);
+
+    let options = EvalOptions {
+        scenarios: vec!["busy".into()],
+        ..Default::default()
+    };
+    assert!(eval(Some(base), options).unwrap());
+    let (inputs, overlaps) = inputs_and_overlaps(base);
+    assert_eq!(inputs, expected);
+    assert!(overlaps > 10, "{overlaps} overlapped");
+}
+
 #[test]
 fn exec_channel_records_output_when_command_fails() {
     let tmp = TempDir::new().unwrap();

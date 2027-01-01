@@ -12,6 +12,8 @@ use std::sync::Arc;
 #[derive(Debug)]
 pub struct Simulation {
     effects: Vec<Effect>,
+    /// Whether the first effect is the next to fire.
+    sorted: bool,
 }
 
 impl Simulation {
@@ -28,6 +30,26 @@ impl Simulation {
     pub fn end(&self) -> Option<Timestamp> {
         let ends: Option<Vec<_>> = self.effects.iter().map(|effect| effect.end).collect();
         ends?.into_iter().max()
+    }
+
+    /// The effects whose outputs the next step may read. When a channel can have several inputs
+    /// running at once, pass them to [`Proxy::wait_for_effects`](crate::Proxy::wait_for_effects)
+    /// before taking that step, so what it samples doesn't depend on which finished first.
+    pub fn next_reads_outputs_of(&mut self) -> &[String] {
+        self.sort();
+        self.effects
+            .first()
+            .filter(|effect| effect.next_offset().is_some())
+            .map(|effect| effect.reads_outputs_of.as_slice())
+            .unwrap_or_default()
+    }
+
+    fn sort(&mut self) {
+        if !self.sorted {
+            self.effects
+                .sort_unstable_by_key(|e| e.next_offset().unwrap_or(i64::MAX));
+            self.sorted = true;
+        }
     }
 
     /// Records every effect in `log`, including those that turn out to produce no input. Call it
@@ -49,9 +71,8 @@ impl Iterator for Simulation {
     type Item = Result<Step, SimulationError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.effects
-            .sort_unstable_by_key(|e| e.next_offset().unwrap_or(i64::MAX));
-
+        self.sort();
+        self.sorted = false;
         self.effects.first_mut()?.next()
     }
 }
@@ -252,7 +273,10 @@ impl SimulationBuilder {
         }
 
         if errors.is_empty() {
-            Ok(Simulation { effects })
+            Ok(Simulation {
+                effects,
+                sorted: false,
+            })
         } else {
             Err(errors.into())
         }
